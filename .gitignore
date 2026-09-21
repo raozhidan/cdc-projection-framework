@@ -1,0 +1,48 @@
+### Java / Maven
+target/
+*.class
+*.jar
+*.war
+*.ear
+*.nar
+*.zip
+*.tar.gz
+*.rar
+.flattened-pom.xml
+hs_err_pid*
+pom.xml.releaseBackup
+release.properties
+
+### IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+*.swp
+out/
+gen/
+
+### OS
+.DS_Store
+Thumbs.db
+
+### Logs
+*.log
+
+### 本地环境与凭据（严禁入库）
+.env
+*.local.yml
+*.local.yaml
+application-local.yml
+application-local.yaml
+
+### AI / 本地工具目录（仅本地使用，不纳入版本库）
+.workbuddy/
+.codex/
+.mimocode/
+.omo/
+.codegraph/
+AGENTS.md
+CLAUDE.md
+GEMINI.md

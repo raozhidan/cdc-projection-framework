@@ -1,0 +1,7 @@
+com.lsym.infrastructure.cdc.projection.autoconfigure.ProjectionDefinitionAutoConfiguration
+com.lsym.infrastructure.cdc.projection.autoconfigure.CdcProjectionRedisAutoConfiguration
+com.lsym.infrastructure.cdc.projection.autoconfigure.CdcProjectionWorkerAutoConfiguration
+com.lsym.infrastructure.cdc.projection.autoconfigure.CdcProjectionReconcileAutoConfiguration
+com.lsym.infrastructure.cdc.projection.autoconfigure.CdcProjectionAutoConfiguration
+com.lsym.infrastructure.cdc.projection.autoconfigure.CdcProjectionMqAutoConfiguration
+com.lsym.infrastructure.cdc.projection.autoconfigure.CdcProjectionWebAutoConfiguration

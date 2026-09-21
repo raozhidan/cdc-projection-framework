@@ -1,0 +1,81 @@
+server:
+  port: 18080
+
+spring:
+  application:
+    name: cdc-projection-verify
+  # Redis：CDC 投影缓冲层。连接参数与凭据一律通过环境变量注入，仓库内不保留真实值。
+  data:
+    redis:
+      host: ${CDC_REDIS_HOST:127.0.0.1}
+      port: ${CDC_REDIS_PORT:6379}
+      password: ${CDC_REDIS_PASSWORD:}
+      database: ${CDC_REDIS_DATABASE:0}
+      timeout: 3000ms
+  # 关闭默认单数据源自动装配，改由 VerifyDataSourceConfig 提供双数据源
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+
+# 双数据源：源库读、读库写
+verify:
+  datasource:
+    source:
+      jdbc-url: ${VERIFY_SOURCE_JDBC_URL:jdbc:mysql://127.0.0.1:3306/oms_fulfillment?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true}
+      username: ${VERIFY_SOURCE_USERNAME:root}
+      password: ${VERIFY_SOURCE_PASSWORD:}
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      maximum-pool-size: 5
+      pool-name: verify-source-pool
+    query:
+      jdbc-url: ${VERIFY_QUERY_JDBC_URL:jdbc:mysql://127.0.0.1:3306/oms_order_query?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true}
+      username: ${VERIFY_QUERY_USERNAME:root}
+      password: ${VERIFY_QUERY_PASSWORD:}
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      maximum-pool-size: 5
+      pool-name: verify-query-pool
+
+lsym:
+  # CDC 投影框架配置
+  cdc:
+    projection:
+      # 开启跨实例通知与 MIRROR 快照（需 Redis）
+      notify:
+        enabled: true
+      enabled: true
+      redis:
+        # 命名空间按验证环境隔离，避免污染其他环境的缓冲层数据
+        namespace: cdc:projection:verify
+        done-ttl-seconds: 86400
+        claim-batch-size: 10
+        claimed-gc-enabled: true
+      worker:
+        lease-seconds: 60
+        poll-interval-millis: 200
+        retry-max-attempts: 3
+        retry-backoff-seconds: 5
+        dependency-backoff-seconds: 30
+        scan-interval-millis: 1000
+        threads: 2
+        claim-owner: cdc-verify-local
+        writer-epoch: 0
+      consumer:
+        # RocketMQ 5.x gRPC 接入点与凭据，由环境变量注入。
+        # 留空则只注册 CdcMessageListener 而不启动内置消费者，可用 /verify/register-direct 绕过 MQ。
+        endpoints: ${MQ_NAMESRV_ADDR:127.0.0.1:8080}
+        access-key: ${MQ_ACCESS_KEY:}
+        secret-key: ${MQ_SECRET_KEY:}
+        # 验证 Canal 投递时订阅全部 tag；本地灌入生产者 tag 为源表名，同样命中
+        tags:
+          - "*"
+        mq-enabled: true
+        topic: cdc-row-change
+        consumer-group: cdc-projection-verify-group
+      observer:
+        health-enabled: true
+      schema-refresh-enabled: true
+
+logging:
+  level:
+    root: INFO
+    com.lsym.infrastructure.cdc.projection: DEBUG
