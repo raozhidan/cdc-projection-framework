@@ -97,7 +97,7 @@ sequenceDiagram
 
 ```xml
 <dependency>
-    <groupId>com.lsym</groupId>
+    <groupId>org.cdcproj</groupId>
     <artifactId>cdc-projection-starter</artifactId>
     <version>0.1.0-SNAPSHOT</version>
 </dependency>
@@ -155,15 +155,13 @@ public class FulfillmentProjectionConfig {
 应用配置只保留 Worker、Redis、消费者、通知和观察器等运行参数。例如：
 
 ```yaml
-lsym:
-  cdc:
-    projection:
-      enabled: true
-      consumer:
-        mq-enabled: true
-        topic: cdc-row-change
-      notify:
-        enabled: true
+cdc-projection:
+  enabled: true
+  consumer:
+    mq-enabled: true
+    topic: cdc-row-change
+  notify:
+    enabled: true
 ```
 
 不要在配置文件中声明投影映射。投影编码、目标树和列规则全部来自 `ProjectionDefinition` Bean。
@@ -393,7 +391,7 @@ POST /actuator/cdc-projection/tasks/replay?projectionCode=xxx&status=DEAD&limit=
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `lsym.cdc.projection.enabled` | true | 总开关。 |
+| `cdc-projection.enabled` | true | 总开关。 |
 | `...redis.namespace` | `cdc:projection` | Redis Key 命名空间。 |
 | `...redis.done-ttl-seconds` | 86400 | 完成任务保留时长。 |
 | `...redis.claim-batch-size` | 10 | 单次领取批量。 |

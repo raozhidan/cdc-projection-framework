@@ -2,11 +2,11 @@
 
 > **迁移说明（阅读前必看）**
 >
-> 本文是组件在 `lsym-infrastructure` 单体仓库内的**历史设计文档**，随组件抽取到 `cdc-projection` 独立仓库。文中部分表述描述的是抽取前的形态，与当前实现存在如下差异，阅读时以本节为准：
+> 本文是组件在原基础设施单体仓库内的**历史设计文档**，随组件抽取到 `cdc-projection` 独立仓库。文中部分表述描述的是抽取前的形态，与当前实现存在如下差异，阅读时以本节为准：
 >
-> 1. **模块坐标**：`cdc-projection-core/-starter` → `cdc-projection-core/-starter`（版本 `0.1.0-SNAPSHOT`）。
-> 2. **Redis 依赖**：不再依赖内部 `lsym-infrastructure-redis` 的 `RedisService`。`RedisProjectionTaskStore`、快照存储与通知实现统一基于 Spring Data Redis 的 `StringRedisTemplate`（由消费方的 `spring-boot-starter-data-redis` 提供）。§6.8 中列出的 `FixedSlotLeaseService` / `ShardOwnershipService` / `RedisNodeMembership` 等内部能力**未随组件迁移**，组件的分片 SPI（`ProjectionShardStrategy`）保持独立可插拔。
-> 3. **MQ 接入**：不再依赖内部 MQ 框架的 `@NormalConsumerMQ` 注解与消费者扫描器。组件定义与客户端无关的 `CdcMessage` / `CdcMessageListener` 契约，并内置 RocketMQ 5.x 适配层，由 `lsym.cdc.projection.consumer.*`（topic / consumer-group / tags / endpoints / access-key / secret-key）驱动订阅；接入其他 MQ 时将 `consumer.mq-enabled=false` 并自行把消息转换为 `CdcMessage` 交给监听器。
+> 1. **模块坐标**：`org.cdcproj:cdc-projection-core/-starter`（版本 `0.1.0-SNAPSHOT`）。
+> 2. **Redis 依赖**：不再依赖原基础设施内部 Redis 封装的 `RedisService`。`RedisProjectionTaskStore`、快照存储与通知实现统一基于 Spring Data Redis 的 `StringRedisTemplate`（由消费方的 `spring-boot-starter-data-redis` 提供）。§6.8 中列出的 `FixedSlotLeaseService` / `ShardOwnershipService` / `RedisNodeMembership` 等内部能力**未随组件迁移**，组件的分片 SPI（`ProjectionShardStrategy`）保持独立可插拔。
+> 3. **MQ 接入**：不再依赖内部 MQ 框架的 `@NormalConsumerMQ` 注解与消费者扫描器。组件定义与客户端无关的 `CdcMessage` / `CdcMessageListener` 契约，并内置 RocketMQ 5.x 适配层，由 `cdc-projection.consumer.*`（topic / consumer-group / tags / endpoints / access-key / secret-key）驱动订阅；接入其他 MQ 时将 `consumer.mq-enabled=false` 并自行把消息转换为 `CdcMessage` 交给监听器。
 > 4. 文中引用的 `CQRS查询投影框架设计V3.md`、`CQRS投影框架设计方案V4.md`、`docs/00-总览/文档索引.md` 属于原单体仓库文档，不在本仓库内。
 
 ## 1. 文档定位

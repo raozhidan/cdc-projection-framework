@@ -22,14 +22,12 @@ CDC 投影框架的任务真相源是 Redis ZSet（待领取队列）+ Hash（�
 默认 **关闭**，保持单实例/无 Redis 协调环境的旧行为。开启：
 
 ```yaml
-lsym:
-  cdc:
-    projection:
-      notify:
-        enabled: true
-        # 以下可选
-        snapshot-ttl-seconds: 300        # MIRROR 快照 TTL，默认 300
-        listener-retry-backoff-millis: 1000  # BLPOP 异常重试间隔，默认 1000
+cdc-projection:
+  notify:
+    enabled: true
+    # 以下可选
+    snapshot-ttl-seconds: 300        # MIRROR 快照 TTL，默认 300
+    listener-retry-backoff-millis: 1000  # BLPOP 异常重试间隔，默认 1000
 ```
 
 开启需满足：
@@ -99,7 +97,7 @@ lsym:
 | `{ns}:snapshot:{projection}:{tenant}:{aggregateId}` | Hash，TTL 300s | MIRROR afterImage |
 | `{ns}:notify:{projection}` | List | 跨实例就绪信号（BLPOP 竞争消费） |
 
-`{ns}` 默认 `cdc:projection`，由 `lsym.cdc.projection.redis.namespace` 控制。
+`{ns}` 默认 `cdc:projection`，由 `cdc-projection.redis.namespace` 控制。
 
 ## 6. 验证
 

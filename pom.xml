@@ -2,7 +2,7 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.lsym</groupId>
+    <groupId>org.cdcproj</groupId>
     <artifactId>cdc-projection</artifactId>
     <version>0.1.0-SNAPSHOT</version>
     <packaging>pom</packaging>
@@ -49,12 +49,12 @@
 
             <!-- 本工程模块 -->
             <dependency>
-                <groupId>com.lsym</groupId>
+                <groupId>org.cdcproj</groupId>
                 <artifactId>cdc-projection-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.lsym</groupId>
+                <groupId>org.cdcproj</groupId>
                 <artifactId>cdc-projection-starter</artifactId>
                 <version>${project.version}</version>
             </dependency>
