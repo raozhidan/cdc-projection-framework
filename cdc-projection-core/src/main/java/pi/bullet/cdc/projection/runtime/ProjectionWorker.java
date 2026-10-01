@@ -5,10 +5,8 @@ import pi.bullet.cdc.projection.spi.ProjectionTaskStore;
 import pi.bullet.cdc.projection.spi.QueryWriter;
 import pi.bullet.cdc.projection.spi.RebuildInflightProvider;
 import pi.bullet.cdc.projection.spi.SnapshotLoader;
-import lombok.Getter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
 import java.time.LocalDateTime;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -47,94 +45,74 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @author bullet
  */
 public class ProjectionWorker {
-
     /**
      * 日志对象
      */
     private static final Logger log = LoggerFactory.getLogger(ProjectionWorker.class);
-
     /**
      * 上游聚合未就绪的标准错误码
      */
     private static final String ERROR_DEPENDENCY_UNRESOLVED = "DEPENDENCY_UNRESOLVED";
-
     /**
      * 聚合不存在的标准错误码
      */
     private static final String ERROR_NOT_FOUND = "NOT_FOUND";
-
     /**
      * 未知技术错误的标准错误码
      */
     private static final String ERROR_TECHNICAL = "TECHNICAL_FAILURE";
-
     /**
      * 投影编码
      */
-    @Getter
     private final String projectionCode;
-
     /**
      * 领取者实例标识（任务表运维可见字段）
      */
     private final String claimOwner;
-
     /**
      * 本 Worker 的 Writer Epoch，写读表时作为防旧写覆盖的候选 Epoch
      */
     private final Integer writerEpoch;
-
     /**
      * 任务存储
      */
     private final ProjectionTaskStore taskStore;
-
     /**
      * 一致快照回读 SPI
      */
     private final SnapshotLoader<?> snapshotLoader;
-
     /**
      * 读表写入 SPI
      */
     private final QueryWriter<?> queryWriter;
-
     /**
      * 代次重建中查询，可空
      */
     private final RebuildInflightProvider rebuildInflightProvider;
-
     /**
      * 运行参数
      */
-    @Getter
     private final ProjectionWorkerOptions options;
-
     /**
      * 指标门面，为空时退化为 noop
      */
     private final CdcProjectionMetrics metrics;
-
     /**
      * 唤醒信号量，空闲等待可被 {@link #wakeup()} 提前打断
      */
     private final Semaphore wakePermits = new Semaphore(0);
-
     /**
      * 处理主循环线程
      */
     private volatile Thread loopThread;
-
     /**
      * 是否已停止
      */
     private final AtomicBoolean stopped = new AtomicBoolean(false);
-
     /**
      * 租约续租调度器（懒初始化，守护线程），处理期间周期续租
      */
     private volatile ScheduledExecutorService leaseRenewer;
-
     /**
      * 在途任务集合，防止 {@link #submit} 重复唤醒同一任务；空转一轮后清空
      */
@@ -153,12 +131,8 @@ public class ProjectionWorker {
      * @param options                  运行参数，为空时使用默认参数
      * @throws IllegalArgumentException 必填依赖为空时抛出
      */
-    public ProjectionWorker(String projectionCode, String claimOwner, String writerEpoch,
-                            ProjectionTaskStore taskStore, SnapshotLoader<?> snapshotLoader,
-                            QueryWriter<?> queryWriter, RebuildInflightProvider rebuildInflightProvider,
-                            ProjectionWorkerOptions options) {
-        this(projectionCode, claimOwner, writerEpoch, taskStore, snapshotLoader,
-                queryWriter, rebuildInflightProvider, options, CdcProjectionMetrics.noop());
+    public ProjectionWorker(String projectionCode, String claimOwner, String writerEpoch, ProjectionTaskStore taskStore, SnapshotLoader<?> snapshotLoader, QueryWriter<?> queryWriter, RebuildInflightProvider rebuildInflightProvider, ProjectionWorkerOptions options) {
+        this(projectionCode, claimOwner, writerEpoch, taskStore, snapshotLoader, queryWriter, rebuildInflightProvider, options, CdcProjectionMetrics.noop());
     }
 
     /**
@@ -175,10 +149,7 @@ public class ProjectionWorker {
      * @param metrics                  指标门面，为空时退化为 noop
      * @throws IllegalArgumentException 必填依赖为空时抛出
      */
-    public ProjectionWorker(String projectionCode, String claimOwner, String writerEpoch,
-                            ProjectionTaskStore taskStore, SnapshotLoader<?> snapshotLoader,
-                            QueryWriter<?> queryWriter, RebuildInflightProvider rebuildInflightProvider,
-                            ProjectionWorkerOptions options, CdcProjectionMetrics metrics) {
+    public ProjectionWorker(String projectionCode, String claimOwner, String writerEpoch, ProjectionTaskStore taskStore, SnapshotLoader<?> snapshotLoader, QueryWriter<?> queryWriter, RebuildInflightProvider rebuildInflightProvider, ProjectionWorkerOptions options, CdcProjectionMetrics metrics) {
         if (projectionCode == null || projectionCode.trim().isEmpty()) {
             throw new IllegalArgumentException("投影编码不能为空");
         }
@@ -217,8 +188,7 @@ public class ProjectionWorker {
         thread.setDaemon(true);
         loopThread = thread;
         thread.start();
-        log.info( "投影 Worker 启动, projectionCode: {}, claimOwner: {}, writerEpoch: {}",
-                projectionCode, claimOwner, writerEpoch);
+        log.info("投影 Worker 启动, projectionCode: {}, claimOwner: {}, writerEpoch: {}", projectionCode, claimOwner, writerEpoch);
     }
 
     /**
@@ -290,7 +260,7 @@ public class ProjectionWorker {
                 processOnce();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                log.info( "投影 Worker 循环被中断, projectionCode: {}", projectionCode);
+                log.info("投影 Worker 循环被中断, projectionCode: {}", projectionCode);
                 return;
             } catch (RuntimeException e) {
                 log.error("投影 Worker 扫描异常, projectionCode: {}", projectionCode, e);
@@ -312,8 +282,7 @@ public class ProjectionWorker {
      */
     private void processOnce() throws InterruptedException {
         LocalDateTime now = LocalDateTime.now();
-        TaskClaim claim = taskStore.claim(projectionCode, claimOwner, options.getLeaseSeconds(),
-                now, rebuildInflightProvider);
+        TaskClaim claim = taskStore.claim(projectionCode, claimOwner, options.getLeaseSeconds(), now, rebuildInflightProvider);
         if (claim == null || claim.task().orElse(null) == null) {
             inflightTaskIds.clear();
             waitIdle();
@@ -356,11 +325,9 @@ public class ProjectionWorker {
         long periodSeconds = Math.max(1L, leaseSeconds / 2L);
         return leaseRenewer().scheduleAtFixedRate(() -> {
             try {
-                taskStore.renewLease(taskId, leaseToken, claimOwner,
-                        LocalDateTime.now().plusSeconds(leaseSeconds));
+                taskStore.renewLease(taskId, leaseToken, claimOwner, LocalDateTime.now().plusSeconds(leaseSeconds));
             } catch (RuntimeException e) {
-                log.warn( "投影任务租约续租失败, projectionCode: {}, taskId: {}, 异常类型: {}",
-                        projectionCode, taskId, e.getClass().getSimpleName());
+                log.warn("投影任务租约续租失败, projectionCode: {}, taskId: {}, 异常类型: {}", projectionCode, taskId, e.getClass().getSimpleName());
             }
         }, periodSeconds, periodSeconds, TimeUnit.SECONDS);
     }
@@ -403,12 +370,7 @@ public class ProjectionWorker {
         try {
             result = snapshotLoader.load(tenantId, aggregateId);
         } catch (RuntimeException e) {
-            log.error("投影快照回读异常, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}",
-                              projectionCode,
-                              taskId,
-                              tenantId,
-                              aggregateId,
-                              e);
+            log.error("投影快照回读异常, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}", projectionCode, taskId, tenantId, aggregateId, e);
             markTechnicalFailure(task, leaseToken, ERROR_TECHNICAL, "snapshot load failure");
             return;
         }
@@ -420,20 +382,14 @@ public class ProjectionWorker {
         if (outcome == SnapshotOutcome.READY) {
             handleReady(task, leaseToken, claimedRevision, result);
         } else if (outcome == SnapshotOutcome.DEPENDENCY_UNRESOLVED) {
-            log.info(
-                    "投影依赖未就绪按依赖退避, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}",
-                    projectionCode, taskId, tenantId, aggregateId);
+            log.info("投影依赖未就绪按依赖退避, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}", projectionCode, taskId, tenantId, aggregateId);
             markDependencyRetry(task, leaseToken, ERROR_DEPENDENCY_UNRESOLVED);
         } else if (outcome == SnapshotOutcome.NOT_FOUND) {
-            log.info( "投影聚合不存在按空处理并依赖退避, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}",
-                    projectionCode, taskId, tenantId, aggregateId);
+            log.info("投影聚合不存在按空处理并依赖退避, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}", projectionCode, taskId, tenantId, aggregateId);
             markDependencyRetry(task, leaseToken, ERROR_NOT_FOUND);
         } else {
-            log.warn(
-                    "投影快照返回未知结果按技术失败退避, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}, outcome: {}",
-                    projectionCode, taskId, tenantId, aggregateId, outcome);
-            markTechnicalFailure(task, leaseToken, ERROR_TECHNICAL,
-                    "unknown snapshot outcome: " + outcome);
+            log.warn("投影快照返回未知结果按技术失败退避, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}, outcome: {}", projectionCode, taskId, tenantId, aggregateId, outcome);
+            markTechnicalFailure(task, leaseToken, ERROR_TECHNICAL, "unknown snapshot outcome: " + outcome);
         }
     }
 
@@ -453,15 +409,9 @@ public class ProjectionWorker {
         ProjectionWriteResult writeResult;
         try {
             QueryWriter<Object> writer = (QueryWriter<Object>) queryWriter;
-            writeResult = writer.write(tenantId, aggregateId, result.getSnapshot(),
-                    result.getOwnerVersion(), claimedRevision, writerEpoch);
+            writeResult = writer.write(tenantId, aggregateId, result.getSnapshot(), result.getOwnerVersion(), claimedRevision, writerEpoch);
         } catch (RuntimeException e) {
-            log.error("投影读表写入异常, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}",
-                              projectionCode,
-                              taskId,
-                              tenantId,
-                              aggregateId,
-                              e);
+            log.error("投影读表写入异常, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}", projectionCode, taskId, tenantId, aggregateId, e);
             markTechnicalFailure(task, leaseToken, ERROR_TECHNICAL, "query write failure");
             return;
         }
@@ -472,14 +422,10 @@ public class ProjectionWorker {
         if (writeResult.isApplied() || writeResult.getOutcome() == ProjectionWriteOutcome.STALE_REJECTED) {
             if (tryComplete(task, leaseToken, claimedRevision)) {
                 metrics.completed(projectionCode);
-                log.info(
-                        "投影任务完成, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}, revision: {}",
-                        projectionCode, taskId, tenantId, aggregateId, claimedRevision);
+                log.info("投影任务完成, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}, revision: {}", projectionCode, taskId, tenantId, aggregateId, claimedRevision);
             }
         } else {
-            markTechnicalFailure(task, leaseToken,
-                    writeResult.getErrorCode() == null ? ERROR_TECHNICAL : writeResult.getErrorCode(),
-                    "query write technical failure");
+            markTechnicalFailure(task, leaseToken, writeResult.getErrorCode() == null ? ERROR_TECHNICAL : writeResult.getErrorCode(), "query write technical failure");
         }
     }
 
@@ -495,17 +441,12 @@ public class ProjectionWorker {
         try {
             boolean completed = taskStore.complete(task.getId(), leaseToken, claimOwner, claimedRevision);
             if (!completed) {
-                log.info(
-                        "投影任务 Revision 已推进保持待处理, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}",
-                        projectionCode, task.getId(), task.getTenantId(), task.getAggregateId());
+                log.info("投影任务 Revision 已推进保持待处理, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}", projectionCode, task.getId(), task.getTenantId(), task.getAggregateId());
                 return false;
             }
             return true;
         } catch (RuntimeException e) {
-            log.error("投影任务完成更新异常, projectionCode: {}, taskId: {}",
-                              projectionCode,
-                              task.getId(),
-                              e);
+            log.error("投影任务完成更新异常, projectionCode: {}, taskId: {}", projectionCode, task.getId(), e);
             return false;
         }
     }
@@ -521,8 +462,7 @@ public class ProjectionWorker {
      * @param errorCode    标准错误码
      * @param errorSummary 脱敏摘要
      */
-    private void markTechnicalFailure(ProjectionTask task, String leaseToken,
-                                      String errorCode, String errorSummary) {
+    private void markTechnicalFailure(ProjectionTask task, String leaseToken, String errorCode, String errorSummary) {
         Long taskId = task.getId();
         int techAttempts = task.getTechAttempts() == null ? 0 : task.getTechAttempts();
         int attemptsAfterFailure = techAttempts + 1;
@@ -540,10 +480,7 @@ public class ProjectionWorker {
         try {
             taskStore.markTechnicalRetry(taskId, leaseToken, nextRetryAt, errorCode, errorSummary);
         } catch (RuntimeException e) {
-            log.error("投影任务退避重试更新异常, projectionCode: {}, taskId: {}",
-                              projectionCode,
-                              taskId,
-                              e);
+            log.error("投影任务退避重试更新异常, projectionCode: {}, taskId: {}", projectionCode, taskId, e);
         }
     }
 
@@ -559,10 +496,7 @@ public class ProjectionWorker {
         try {
             taskStore.markRetry(task.getId(), leaseToken, nextRetryAt, errorCode, "dependent aggregate not ready");
         } catch (RuntimeException e) {
-            log.error("投影任务依赖退避更新异常, projectionCode: {}, taskId: {}",
-                              projectionCode,
-                              task.getId(),
-                              e);
+            log.error("投影任务依赖退避更新异常, projectionCode: {}, taskId: {}", projectionCode, task.getId(), e);
         }
     }
 
@@ -575,10 +509,7 @@ public class ProjectionWorker {
         try {
             return taskStore.markFailed(task.getId(), leaseToken, errorCode, errorSummary);
         } catch (RuntimeException e) {
-            log.error("投影任务标记失败更新异常, projectionCode: {}, taskId: {}",
-                              projectionCode,
-                              task.getId(),
-                              e);
+            log.error("投影任务标记失败更新异常, projectionCode: {}, taskId: {}", projectionCode, task.getId(), e);
             return false;
         }
     }
@@ -589,13 +520,9 @@ public class ProjectionWorker {
     private void safeMarkDead(ProjectionTask task, String leaseToken) {
         try {
             taskStore.markDead(task.getId(), leaseToken);
-            log.warn( "投影任务进入死信, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}",
-                    projectionCode, task.getId(), task.getTenantId(), task.getAggregateId());
+            log.warn("投影任务进入死信, projectionCode: {}, taskId: {}, tenantId: {}, aggregateId: {}", projectionCode, task.getId(), task.getTenantId(), task.getAggregateId());
         } catch (RuntimeException e) {
-            log.error("投影任务标记死信更新异常, projectionCode: {}, taskId: {}",
-                              projectionCode,
-                              task.getId(),
-                              e);
+            log.error("投影任务标记死信更新异常, projectionCode: {}, taskId: {}", projectionCode, task.getId(), e);
         }
     }
 
@@ -633,5 +560,19 @@ public class ProjectionWorker {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    /**
+     * 投影编码
+     */
+    public String getProjectionCode() {
+        return this.projectionCode;
+    }
+
+    /**
+     * 运行参数
+     */
+    public ProjectionWorkerOptions getOptions() {
+        return this.options;
     }
 }

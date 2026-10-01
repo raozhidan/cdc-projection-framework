@@ -1,10 +1,11 @@
 package pi.bullet.cdc.projection.redis;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pi.bullet.cdc.projection.spi.SnapshotEventStore;
 import pi.bullet.cdc.projection.spi.SnapshotEventStore.EventContextSnapshot;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import lombok.extern.slf4j.Slf4j;
-
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -22,18 +23,15 @@ import java.util.concurrent.TimeUnit;
  *
  * @author bullet
  */
-@Slf4j
 public class RedisSnapshotEventStore implements SnapshotEventStore {
-
+    private static final Logger log = LoggerFactory.getLogger(RedisSnapshotEventStore.class);
     private final StringRedisTemplate redis;
     private final RedisProjectionKeys keys;
     private final long ttlSeconds;
-
     /**
      * 上下文字段：变更源表名
      */
     static final String CONTEXT_TABLE_FIELD = "__cdc_table__";
-
     /**
      * 上下文字段：变更类型
      */
@@ -52,8 +50,7 @@ public class RedisSnapshotEventStore implements SnapshotEventStore {
     }
 
     @Override
-    public void put(String projectionCode, Long tenantId, String aggregateId,
-                    Map<String, Object> afterImage) {
+    public void put(String projectionCode, Long tenantId, String aggregateId, Map<String, Object> afterImage) {
         if (afterImage == null || afterImage.isEmpty()) {
             return;
         }
@@ -73,8 +70,7 @@ public class RedisSnapshotEventStore implements SnapshotEventStore {
             redis.opsForHash().putAll(key, fieldValues);
             redis.expire(key, ttlSeconds, TimeUnit.SECONDS);
         } catch (RuntimeException e) {
-            log.warn( "MIRROR 快照写入 Redis 失败将降级回源, projectionCode={}, tenantId={}, aggregateId={}, 异常={}",
-                    projectionCode, tenantId, aggregateId, e.getMessage());
+            log.warn("MIRROR 快照写入 Redis 失败将降级回源, projectionCode={}, tenantId={}, aggregateId={}, 异常={}", projectionCode, tenantId, aggregateId, e.getMessage());
         }
     }
 
@@ -92,8 +88,7 @@ public class RedisSnapshotEventStore implements SnapshotEventStore {
             }
             return result;
         } catch (RuntimeException e) {
-            log.warn( "MIRROR 快照读取 Redis 失败将降级回源, projectionCode={}, tenantId={}, aggregateId={}, 异常={}",
-                    projectionCode, tenantId, aggregateId, e.getMessage());
+            log.warn("MIRROR 快照读取 Redis 失败将降级回源, projectionCode={}, tenantId={}, aggregateId={}, 异常={}", projectionCode, tenantId, aggregateId, e.getMessage());
             return null;
         }
     }
@@ -104,7 +99,7 @@ public class RedisSnapshotEventStore implements SnapshotEventStore {
         try {
             redis.delete(key);
         } catch (RuntimeException e) {
-            log.warn( "MIRROR 快照清理 Redis 失败, key={}, 异常={}", key, e.getMessage());
+            log.warn("MIRROR 快照清理 Redis 失败, key={}, 异常={}", key, e.getMessage());
         }
     }
 
@@ -116,9 +111,7 @@ public class RedisSnapshotEventStore implements SnapshotEventStore {
      * 与 {@link #put} 共享同一 Key，整体替换语义一致。</p>
      */
     @Override
-    public void putContext(String projectionCode, Long tenantId, String aggregateId,
-                           String table, String changeType,
-                           Map<String, Object> afterImage) {
+    public void putContext(String projectionCode, Long tenantId, String aggregateId, String table, String changeType, Map<String, Object> afterImage) {
         if (afterImage == null || afterImage.isEmpty()) {
             return;
         }
@@ -144,8 +137,7 @@ public class RedisSnapshotEventStore implements SnapshotEventStore {
             redis.opsForHash().putAll(key, fieldValues);
             redis.expire(key, ttlSeconds, TimeUnit.SECONDS);
         } catch (RuntimeException e) {
-            log.warn( "MIRROR 快照上下文写入 Redis 失败将降级回源, projectionCode={}, tenantId={}, aggregateId={}, 异常={}",
-                    projectionCode, tenantId, aggregateId, e.getMessage());
+            log.warn("MIRROR 快照上下文写入 Redis 失败将降级回源, projectionCode={}, tenantId={}, aggregateId={}, 异常={}", projectionCode, tenantId, aggregateId, e.getMessage());
         }
     }
 
@@ -178,8 +170,7 @@ public class RedisSnapshotEventStore implements SnapshotEventStore {
             }
             return new EventContextSnapshot(table, changeType, afterImage);
         } catch (RuntimeException e) {
-            log.warn( "MIRROR 快照上下文读取 Redis 失败将降级回源, projectionCode={}, tenantId={}, aggregateId={}, 异常={}",
-                    projectionCode, tenantId, aggregateId, e.getMessage());
+            log.warn("MIRROR 快照上下文读取 Redis 失败将降级回源, projectionCode={}, tenantId={}, aggregateId={}, 异常={}", projectionCode, tenantId, aggregateId, e.getMessage());
             return null;
         }
     }

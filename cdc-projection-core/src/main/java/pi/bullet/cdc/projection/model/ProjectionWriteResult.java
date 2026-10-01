@@ -1,20 +1,15 @@
 package pi.bullet.cdc.projection.model;
 
-import lombok.Getter;
-
 /**
  * QueryWriter 写读表的结果与 CAS 判定。
  *
  * @author bullet
  */
-@Getter
 public class ProjectionWriteResult {
-
     /**
      * 写入判定结果
      */
     private final ProjectionWriteOutcome outcome;
-
     /**
      * 技术失败时的标准错误码（脱敏，非必填）
      */
@@ -69,5 +64,19 @@ public class ProjectionWriteResult {
      */
     public boolean isApplied() {
         return outcome == ProjectionWriteOutcome.APPLIED || outcome == ProjectionWriteOutcome.IDEMPOTENT;
+    }
+
+    /**
+     * 写入判定结果
+     */
+    public ProjectionWriteOutcome getOutcome() {
+        return this.outcome;
+    }
+
+    /**
+     * 技术失败时的标准错误码（脱敏，非必填）
+     */
+    public String getErrorCode() {
+        return this.errorCode;
     }
 }

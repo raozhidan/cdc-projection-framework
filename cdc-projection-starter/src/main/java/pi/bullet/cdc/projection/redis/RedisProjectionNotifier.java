@@ -1,8 +1,10 @@
 package pi.bullet.cdc.projection.redis;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pi.bullet.cdc.projection.spi.ProjectionNotifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import lombok.extern.slf4j.Slf4j;
 
 /**
  * 基于 Redis List 的跨实例通知发布者。
@@ -16,9 +18,8 @@ import lombok.extern.slf4j.Slf4j;
  *
  * @author bullet
  */
-@Slf4j
 public class RedisProjectionNotifier implements ProjectionNotifier {
-
+    private static final Logger log = LoggerFactory.getLogger(RedisProjectionNotifier.class);
     private final StringRedisTemplate redis;
     private final RedisProjectionKeys keys;
 
@@ -40,8 +41,7 @@ public class RedisProjectionNotifier implements ProjectionNotifier {
         try {
             redis.opsForList().leftPush(key, member);
         } catch (RuntimeException e) {
-            log.warn( "投影就绪通知发布失败将依赖周期扫描兜底, key={}, member={}, 异常={}",
-                    key, member, e.getMessage());
+            log.warn("投影就绪通知发布失败将依赖周期扫描兜底, key={}, member={}, 异常={}", key, member, e.getMessage());
         }
     }
 }

@@ -3,10 +3,8 @@ package pi.bullet.cdc.projection.worker;
 import pi.bullet.cdc.projection.runtime.ProjectionWorker;
 import pi.bullet.cdc.projection.runtime.ScheduledProjectionTrigger;
 import pi.bullet.cdc.projection.spi.ProjectionTrigger;
-import lombok.Getter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -26,28 +24,22 @@ import java.util.Map;
  * @author bullet
  */
 public class CdcProjectionWorkerLifecycle implements ProjectionTrigger {
-
     /**
      * 日志对象
      */
     private static final Logger log = LoggerFactory.getLogger(CdcProjectionWorkerLifecycle.class);
-
     /**
      * 各投影的 Worker 列表
      */
     private final List<ProjectionWorker> workers;
-
     /**
      * 各投影的调度触发组件列表
      */
     private final List<ScheduledProjectionTrigger> triggers;
-
     /**
      * 投影编码到 Worker 的索引
      */
-    @Getter
     private final Map<String, ProjectionWorker> workerByProjectionCode;
-
     /**
      * 是否已启动
      */
@@ -59,8 +51,7 @@ public class CdcProjectionWorkerLifecycle implements ProjectionTrigger {
      * @param workers  各投影 Worker 列表，可为空
      * @param triggers 各投影调度触发组件列表，可为空
      */
-    public CdcProjectionWorkerLifecycle(List<ProjectionWorker> workers,
-                                        List<ScheduledProjectionTrigger> triggers) {
+    public CdcProjectionWorkerLifecycle(List<ProjectionWorker> workers, List<ScheduledProjectionTrigger> triggers) {
         this.workers = workers == null ? Collections.emptyList() : List.copyOf(workers);
         this.triggers = triggers == null ? Collections.emptyList() : List.copyOf(triggers);
         Map<String, ProjectionWorker> index = new HashMap<>();
@@ -84,8 +75,7 @@ public class CdcProjectionWorkerLifecycle implements ProjectionTrigger {
         for (ProjectionWorker worker : workers) {
             worker.start();
         }
-        log.info( "CDC 投影 Worker 生命周期启动完成, 投影数: {}",
-                workerByProjectionCode.size());
+        log.info("CDC 投影 Worker 生命周期启动完成, 投影数: {}", workerByProjectionCode.size());
     }
 
     /**
@@ -102,8 +92,7 @@ public class CdcProjectionWorkerLifecycle implements ProjectionTrigger {
         for (ScheduledProjectionTrigger trigger : triggers) {
             trigger.stop();
         }
-        log.info( "CDC 投影 Worker 生命周期停止完成, 投影数: {}",
-                workerByProjectionCode.size());
+        log.info("CDC 投影 Worker 生命周期停止完成, 投影数: {}", workerByProjectionCode.size());
     }
 
     /**
@@ -121,9 +110,16 @@ public class CdcProjectionWorkerLifecycle implements ProjectionTrigger {
         }
         ProjectionWorker worker = workerByProjectionCode.get(projectionCode);
         if (worker == null) {
-            log.debug( "投影 Worker 不存在, projectionCode: {}", projectionCode);
+            log.debug("投影 Worker 不存在, projectionCode: {}", projectionCode);
             return;
         }
         worker.wakeup();
+    }
+
+    /**
+     * 投影编码到 Worker 的索引
+     */
+    public Map<String, ProjectionWorker> getWorkerByProjectionCode() {
+        return this.workerByProjectionCode;
     }
 }

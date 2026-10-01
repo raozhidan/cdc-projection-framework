@@ -1,10 +1,11 @@
 package pi.bullet.cdc.projection.mapping.expr;
 
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import org.springframework.expression.ExpressionParser;
 import org.springframework.expression.spel.standard.SpelExpressionParser;
 import org.springframework.expression.spel.support.SimpleEvaluationContext;
-
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
@@ -25,12 +26,10 @@ import java.util.regex.Pattern;
  *
  * @author bullet
  */
-@Slf4j
 public class SpelExpressionEngine implements ExpressionEngine {
-
+    private static final Logger log = LoggerFactory.getLogger(SpelExpressionEngine.class);
     private static final String PREFIX_SPEL = "spel:";
     private static final Pattern VARIABLE_PATTERN = Pattern.compile("#([a-z_][a-zA-Z0-9_]*)");
-
     private final ExpressionParser parser = new SpelExpressionParser();
 
     @Override
@@ -38,8 +37,7 @@ public class SpelExpressionEngine implements ExpressionEngine {
         if (expression == null || expression.isBlank()) {
             return null;
         }
-        String body = expression.startsWith(PREFIX_SPEL)
-                ? expression.substring(PREFIX_SPEL.length()) : expression;
+        String body = expression.startsWith(PREFIX_SPEL) ? expression.substring(PREFIX_SPEL.length()) : expression;
         // forReadOnlyDataSources() 在 Spring 6.1 废弃、7.0 移除；
         // 本引擎只用 #variable 变量引用，forReadOnlyDataBinding 行为完全等价
         SimpleEvaluationContext ctx = SimpleEvaluationContext.forReadOnlyDataBinding().build();
@@ -47,8 +45,7 @@ public class SpelExpressionEngine implements ExpressionEngine {
         try {
             return parser.parseExpression(body).getValue(ctx);
         } catch (RuntimeException e) {
-            log.warn( "投影派生表达式求值失败按空值处理, 表达式类型=SpEL, 异常类型={}",
-                    e.getClass().getSimpleName());
+            log.warn("投影派生表达式求值失败按空值处理, 表达式类型=SpEL, 异常类型={}", e.getClass().getSimpleName());
             return null;
         }
     }
@@ -68,7 +65,6 @@ public class SpelExpressionEngine implements ExpressionEngine {
 
     @Override
     public boolean supports(String expression) {
-        return expression != null && !expression.isBlank()
-                && !SimpleDslExpressionEngine.hasKnownVerb(expression);
+        return expression != null && !expression.isBlank() && !SimpleDslExpressionEngine.hasKnownVerb(expression);
     }
 }

@@ -1,13 +1,14 @@
 package pi.bullet.cdc.projection.verify;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.alibaba.fastjson2.JSON;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.client.apis.ClientException;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
 import org.apache.rocketmq.client.apis.message.Message;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.apis.producer.SendReceipt;
-
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,24 +26,20 @@ import java.util.Map;
  *
  * @author bullet
  */
-@Slf4j
 public class CdcEventPublisher {
-
+    private static final Logger log = LoggerFactory.getLogger(CdcEventPublisher.class);
     /**
      * 源库名
      */
     private static final String SOURCE_DATABASE = "oms_fulfillment";
-
     /**
      * RocketMQ 生产者
      */
     private final Producer producer;
-
     /**
      * RocketMQ 客户端服务提供者，用于构造消息
      */
     private final ClientServiceProvider provider;
-
     /**
      * 行变更 topic
      */
@@ -76,8 +73,7 @@ public class CdcEventPublisher {
      * @return MQ 消息标识
      * @throws ClientException MQ 发送失败时抛出
      */
-    public String publishInsert(Long tenantId, String fulfillmentNo, Integer status, Long version)
-            throws ClientException {
+    public String publishInsert(Long tenantId, String fulfillmentNo, Integer status, Long version) throws ClientException {
         Map<String, Object> afterImage = buildImage(tenantId, fulfillmentNo, status, version);
         return publish("INSERT", null, afterImage, afterImage.keySet());
     }
@@ -95,14 +91,10 @@ public class CdcEventPublisher {
      * @return MQ 消息标识
      * @throws ClientException MQ 发送失败时抛出
      */
-    public String publishUpdate(Long tenantId, String fulfillmentNo,
-                                Integer beforeStatus, Long beforeVersion,
-                                Integer afterStatus, Long afterVersion,
-                                List<String> changedColumns) throws ClientException {
+    public String publishUpdate(Long tenantId, String fulfillmentNo, Integer beforeStatus, Long beforeVersion, Integer afterStatus, Long afterVersion, List<String> changedColumns) throws ClientException {
         Map<String, Object> beforeImage = buildImage(tenantId, fulfillmentNo, beforeStatus, beforeVersion);
         Map<String, Object> afterImage = buildImage(tenantId, fulfillmentNo, afterStatus, afterVersion);
-        List<String> columns = changedColumns == null || changedColumns.isEmpty()
-                ? Arrays.asList("status", "version") : changedColumns;
+        List<String> columns = changedColumns == null || changedColumns.isEmpty() ? Arrays.asList("status", "version") : changedColumns;
         return publish("UPDATE", beforeImage, afterImage, columns);
     }
 
@@ -115,8 +107,7 @@ public class CdcEventPublisher {
      * @param version       Owner Version
      * @return 行镜像
      */
-    private Map<String, Object> buildImage(Long tenantId, String fulfillmentNo,
-                                           Integer status, Long version) {
+    private Map<String, Object> buildImage(Long tenantId, String fulfillmentNo, Integer status, Long version) {
         Map<String, Object> image = new LinkedHashMap<>();
         image.put("tenant_id", tenantId);
         image.put("fulfillment_no", fulfillmentNo);
@@ -135,15 +126,12 @@ public class CdcEventPublisher {
      * @return MQ 消息标识
      * @throws ClientException MQ 发送失败时抛出
      */
-    private String publish(String changeType, Map<String, Object> beforeImage,
-                           Map<String, Object> afterImage,
-                           java.util.Collection<String> changedColumns) throws ClientException {
+    private String publish(String changeType, Map<String, Object> beforeImage, Map<String, Object> afterImage, java.util.Collection<String> changedColumns) throws ClientException {
         Map<String, Object> sourceCoordinates = new LinkedHashMap<>();
         sourceCoordinates.put("database", SOURCE_DATABASE);
         sourceCoordinates.put("logfileName", "verify-binlog.000001");
         sourceCoordinates.put("logfileOffset", System.nanoTime());
         sourceCoordinates.put("timestamp", System.currentTimeMillis());
-
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("type", changeType);
         payload.put("database", SOURCE_DATABASE);
@@ -153,17 +141,10 @@ public class CdcEventPublisher {
         payload.put("afterImage", afterImage);
         payload.put("changedColumns", changedColumns);
         payload.put("sourceCoordinates", sourceCoordinates);
-
-        Message message = provider.newMessageBuilder()
-                .setTopic(topic)
-                .setTag(FulfillmentProjectionDefinition.SOURCE_TABLE)
-                .setBody(JSON.toJSONBytes(payload))
-                .build();
-
+        Message message = provider.newMessageBuilder().setTopic(topic).setTag(FulfillmentProjectionDefinition.SOURCE_TABLE).setBody(JSON.toJSONBytes(payload)).build();
         SendReceipt receipt = producer.send(message);
         String messageId = receipt == null ? "unknown" : String.valueOf(receipt.getMessageId());
-        log.info("已投递 CDC 行变更事件, type={}, table={}, messageId={}",
-                changeType, FulfillmentProjectionDefinition.SOURCE_TABLE, messageId);
+        log.info("已投递 CDC 行变更事件, type={}, table={}, messageId={}", changeType, FulfillmentProjectionDefinition.SOURCE_TABLE, messageId);
         return messageId;
     }
 }

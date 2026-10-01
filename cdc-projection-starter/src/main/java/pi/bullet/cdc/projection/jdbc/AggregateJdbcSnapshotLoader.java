@@ -1,5 +1,8 @@
 package pi.bullet.cdc.projection.jdbc;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pi.bullet.cdc.projection.mapping.expr.ExpressionEngine;
 import pi.bullet.cdc.projection.mapping.ir.ColumnRule;
 import pi.bullet.cdc.projection.mapping.ir.MergePolicy;
@@ -12,10 +15,8 @@ import pi.bullet.cdc.projection.model.SnapshotOutcome;
 import pi.bullet.cdc.projection.model.SnapshotResult;
 import pi.bullet.cdc.projection.spi.ProjectionBound;
 import pi.bullet.cdc.projection.spi.SnapshotLoader;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
-
 import java.util.*;
 
 /**
@@ -23,9 +24,8 @@ import java.util.*;
  *
  * @author bullet
  */
-@Slf4j
 public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>, ProjectionBound {
-
+    private static final Logger log = LoggerFactory.getLogger(AggregateJdbcSnapshotLoader.class);
     private final JdbcProjectionPlan plan;
     private final JdbcTemplate sourceJdbcTemplate;
     private final TransactionTemplate sourceTransactionTemplate;
@@ -33,21 +33,11 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
     private final FieldTransformEngine transformEngine;
     private final pi.bullet.cdc.projection.spi.MergeResolver mergeResolver;
 
-    public AggregateJdbcSnapshotLoader(JdbcProjectionPlan plan,
-                                        JdbcTemplate sourceJdbcTemplate,
-                                        TransactionTemplate sourceTransactionTemplate,
-                                        ExpressionEngine expressionEngine,
-                                        FieldTransformEngine transformEngine) {
-        this(plan, sourceJdbcTemplate, sourceTransactionTemplate,
-                expressionEngine, transformEngine, null);
+    public AggregateJdbcSnapshotLoader(JdbcProjectionPlan plan, JdbcTemplate sourceJdbcTemplate, TransactionTemplate sourceTransactionTemplate, ExpressionEngine expressionEngine, FieldTransformEngine transformEngine) {
+        this(plan, sourceJdbcTemplate, sourceTransactionTemplate, expressionEngine, transformEngine, null);
     }
 
-    public AggregateJdbcSnapshotLoader(JdbcProjectionPlan plan,
-                                        JdbcTemplate sourceJdbcTemplate,
-                                        TransactionTemplate sourceTransactionTemplate,
-                                        ExpressionEngine expressionEngine,
-                                        FieldTransformEngine transformEngine,
-                                        pi.bullet.cdc.projection.spi.MergeResolver mergeResolver) {
+    public AggregateJdbcSnapshotLoader(JdbcProjectionPlan plan, JdbcTemplate sourceJdbcTemplate, TransactionTemplate sourceTransactionTemplate, ExpressionEngine expressionEngine, FieldTransformEngine transformEngine, pi.bullet.cdc.projection.spi.MergeResolver mergeResolver) {
         this.plan = plan;
         this.sourceJdbcTemplate = sourceJdbcTemplate;
         this.sourceTransactionTemplate = sourceTransactionTemplate;
@@ -66,24 +56,16 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
         return sourceTransactionTemplate.execute(status -> {
             // 1. 递归加载整棵树
             SnapshotNode rootSnapshot = loadNode(plan.root(), tenantId, aggregateId, null);
-
             if (rootSnapshot == null) {
-                return SnapshotResult.<SnapshotNode>builder()
-                        .outcome(SnapshotOutcome.NOT_FOUND).build();
+                return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.NOT_FOUND).build();
             }
-
             // 2. 头表 version 复核
             long ownerVersion = 0L;
             if (plan.root().target().versionColumn() != null && !plan.root().target().versionColumn().isBlank()) {
                 Object v = getValue(rootSnapshot.getData(), plan.root().target().versionColumn());
                 ownerVersion = v instanceof Number ? ((Number) v).longValue() : 0L;
             }
-
-            return SnapshotResult.<SnapshotNode>builder()
-                    .outcome(SnapshotOutcome.READY)
-                    .snapshot(rootSnapshot)
-                    .ownerVersion(ownerVersion)
-                    .build();
+            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(rootSnapshot).ownerVersion(ownerVersion).build();
         });
     }
 
@@ -96,47 +78,37 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
      * @param parentData    父节点数据（子表用外键从父数据取关联值）
      * @return 节点快照，首节点无数据返回 null
      */
-    private SnapshotNode loadNode(JdbcNodePlan node, Long tenantId, String aggregateId,
-                                   Map<String, Object> parentData) {
+    private SnapshotNode loadNode(JdbcNodePlan node, Long tenantId, String aggregateId, Map<String, Object> parentData) {
         TargetNode targetNode = node.target();
         String fkValue = aggregateId;
         if (!targetNode.isRoot() && parentData != null) {
             Object fk = getValue(parentData, targetNode.foreignKeyColumn());
             fkValue = fk != null ? fk.toString() : aggregateId;
         }
-
         List<Map<String, Object>> rows = queryNodeRows(node, tenantId, fkValue);
         if (rows.isEmpty()) {
             if (targetNode.isRoot()) {
-                log.info( "投影聚合不存在, projectionCode={}, tenantId={}, aggregateId={}",
-                        plan.projectionCode(), tenantId, aggregateId);
+                log.info("投影聚合不存在, projectionCode={}, tenantId={}, aggregateId={}", plan.projectionCode(), tenantId, aggregateId);
                 return null;
             }
             return new SnapshotNode(Map.of(), Map.of());
         }
-
         Map<String, Object> data = buildNodeSnapshot(rows.get(0), node, tenantId, fkValue);
         Map<TargetNode, List<SnapshotNode>> childSnapshots = new LinkedHashMap<>();
         for (JdbcNodePlan childNode : node.children()) {
             TargetNode childTarget = childNode.target();
-            String childFkValue = getValue(data, childTarget.foreignKeyColumn()) != null
-                    ? getValue(data, childTarget.foreignKeyColumn()).toString() : fkValue;
+            String childFkValue = getValue(data, childTarget.foreignKeyColumn()) != null ? getValue(data, childTarget.foreignKeyColumn()).toString() : fkValue;
             SourceBinding childBinding = primarySource(childNode);
             List<Map<String, Object>> childRows = queryNodeRows(childNode, tenantId, childFkValue);
-            log.info( "子表查询, table={}, fkCol={}, fkVal={}, childRows={}",
-                    childBinding.table(), childTarget.foreignKeyColumn(),
-                    childFkValue, childRows.size());
-
+            log.info("子表查询, table={}, fkCol={}, fkVal={}, childRows={}", childBinding.table(), childTarget.foreignKeyColumn(), childFkValue, childRows.size());
             List<SnapshotNode> childList = new ArrayList<>();
             for (Map<String, Object> childRow : childRows) {
                 Map<String, Object> childData = buildNodeSnapshot(childRow, childNode, tenantId, childFkValue);
                 Map<TargetNode, List<SnapshotNode>> grandChildren = new LinkedHashMap<>();
                 for (JdbcNodePlan grandChildNode : childNode.children()) {
                     TargetNode grandChild = grandChildNode.target();
-                    String gcFkValue = getValue(childData, grandChild.foreignKeyColumn()) != null
-                            ? getValue(childData, grandChild.foreignKeyColumn()).toString() : childFkValue;
-                    List<Map<String, Object>> gcRows =
-                            queryNodeRows(grandChildNode, tenantId, gcFkValue);
+                    String gcFkValue = getValue(childData, grandChild.foreignKeyColumn()) != null ? getValue(childData, grandChild.foreignKeyColumn()).toString() : childFkValue;
+                    List<Map<String, Object>> gcRows = queryNodeRows(grandChildNode, tenantId, gcFkValue);
                     List<SnapshotNode> gcList = new ArrayList<>();
                     for (Map<String, Object> gcRow : gcRows) {
                         Map<String, Object> gcData = buildNodeSnapshot(gcRow, grandChildNode, tenantId, gcFkValue);
@@ -148,7 +120,6 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
             }
             childSnapshots.put(childTarget, childList);
         }
-
         return new SnapshotNode(data, childSnapshots);
     }
 
@@ -162,8 +133,7 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
      *   <li>扩展层：extraSources 的列合并到快照（同名列以默认层为准）</li>
      * </ol>
      */
-    private Map<String, Object> buildNodeSnapshot(Map<String, Object> sourceRow,
-                                                    JdbcNodePlan node, Long tenantId, String fkValue) {
+    private Map<String, Object> buildNodeSnapshot(Map<String, Object> sourceRow, JdbcNodePlan node, Long tenantId, String fkValue) {
         TargetNode targetNode = node.target();
         Map<String, Object> data = new LinkedHashMap<>(sourceRow);
         if (targetNode.columnRules() != null && !targetNode.columnRules().isEmpty()) {
@@ -173,38 +143,26 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
                     continue;
                 }
                 try {
-                    Object sourceValue = rule.sourceColumn() != null
-                            ? ctx.getValue(rule.sourceColumn()) : null;
+                    Object sourceValue = rule.sourceColumn() != null ? ctx.getValue(rule.sourceColumn()) : null;
                     Object value = applyTransforms(rule, sourceValue, ctx);
                     data.put(rule.targetColumn(), value);
                 } catch (Exception e) {
-                    log.warn( "字段转换异常降级, targetColumn={}, error={}",
-                            rule.targetColumn(), e.getMessage());
+                    log.warn("字段转换异常降级, targetColumn={}, error={}", rule.targetColumn(), e.getMessage());
                 }
             }
         }
-
-        log.info( "节点快照构建, table={}, isRoot={}, 源列数={}, 映射列数={}, 快照列数={}, fkValue={}",
-                primarySource(node).table(), targetNode.isRoot(), sourceRow.size(),
-                targetNode.columnRules() != null ? targetNode.columnRules().size() : 0, data.size(), fkValue);
-
+        log.info("节点快照构建, table={}, isRoot={}, 源列数={}, 映射列数={}, 快照列数={}, fkValue={}", primarySource(node).table(), targetNode.isRoot(), sourceRow.size(), targetNode.columnRules() != null ? targetNode.columnRules().size() : 0, data.size(), fkValue);
         if (!targetNode.supportBindings().isEmpty()) {
-            MergePolicy policy =
-                    targetNode.mergePolicy() != null
-                            ? targetNode.mergePolicy()
-                            : MergePolicy.PRIMARY_WINS;
-
+            MergePolicy policy = targetNode.mergePolicy() != null ? targetNode.mergePolicy() : MergePolicy.PRIMARY_WINS;
             Set<String> existingLower = new java.util.LinkedHashSet<>();
             for (String key : data.keySet()) {
                 existingLower.add(key.toLowerCase(Locale.ROOT));
             }
-
             String lineUkValue = null;
             if (!targetNode.isRoot() && !targetNode.uniqueKeyColumns().isEmpty()) {
                 Object uk = getValue(sourceRow, targetNode.uniqueKeyColumns().get(0));
                 if (uk != null) lineUkValue = uk.toString();
             }
-
             for (SourceBinding overlay : node.supports()) {
                 // 关联值：声明了父侧关联列映射时按父行该列取值（父表关联列与聚合键不同名场景），
                 // 否则沿用聚合键值透传模型
@@ -213,17 +171,13 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
                 if (parentJoinColumn != null) {
                     Object parentValue = getValue(sourceRow, parentJoinColumn);
                     if (parentValue == null) {
-                        log.warn( "扩展表父侧关联列取值为空，跳过该扩展表合并, table={}, parentJoinColumn={}, fkValue={}",
-                                overlay.qualifiedName(), parentJoinColumn, fkValue);
+                        log.warn("扩展表父侧关联列取值为空，跳过该扩展表合并, table={}, parentJoinColumn={}, fkValue={}", overlay.qualifiedName(), parentJoinColumn, fkValue);
                         continue;
                     }
                     joinValue = parentValue.toString();
                 }
-                List<Map<String, Object>> extraRows = queryExtraSource(
-                        overlay, targetNode, tenantId, joinValue, lineUkValue);
-                log.info( "扩展表查询, table={}, fkCol={}, fkVal={}, lineUk={}, 返回行数={}",
-                        overlay.qualifiedName(), overlay.joinColumn(), joinValue,
-                        lineUkValue, extraRows.size());
+                List<Map<String, Object>> extraRows = queryExtraSource(overlay, targetNode, tenantId, joinValue, lineUkValue);
+                log.info("扩展表查询, table={}, fkCol={}, fkVal={}, lineUk={}, 返回行数={}", overlay.qualifiedName(), overlay.joinColumn(), joinValue, lineUkValue, extraRows.size());
                 if (extraRows.isEmpty()) {
                     continue;
                 }
@@ -245,19 +199,10 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
                             case OVERLAY_WINS -> data.put(entry.getKey(), newValue);
                             case PRIMARY_WINS, FILL_MISSING -> {
                             }
-                            case STRICT -> throw new IllegalStateException("MergePolicy.STRICT 冲突列: "
-                                    + entry.getKey() + " (target=" + targetNode.table()
-                                    + ", overlay=" + overlay.table() + ")");
+                            case STRICT -> throw new IllegalStateException("MergePolicy.STRICT 冲突列: " + entry.getKey() + " (target=" + targetNode.table() + ", overlay=" + overlay.table() + ")");
                             case CUSTOM -> {
                                 if (mergeResolver != null) {
-                                    Object resolved = mergeResolver.resolveConflict(
-                                            plan.projectionCode(),
-                                            entry.getKey(),
-                                            oldValue,
-                                            newValue,
-                                             targetNode.baseBinding(),
-                                            overlay,
-                                            targetNode);
+                                    Object resolved = mergeResolver.resolveConflict(plan.projectionCode(), entry.getKey(), oldValue, newValue, targetNode.baseBinding(), overlay, targetNode);
                                     if (resolved != null) {
                                         data.put(entry.getKey(), resolved);
                                     }
@@ -271,19 +216,15 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
                 }
             }
         }
-
         return data;
     }
 
     private Object applyTransforms(ColumnRule rule, Object sourceValue, TransformContext ctx) {
         Object value = sourceValue;
-        for (pi.bullet.cdc.projection.mapping.transform.FieldMapping.TransformStep step
-                : rule.transformChain()) {
-            pi.bullet.cdc.projection.mapping.transform.FieldTransform transform =
-                    TransformRegistry.get(step.config().type());
+        for (pi.bullet.cdc.projection.mapping.transform.FieldMapping.TransformStep step : rule.transformChain()) {
+            pi.bullet.cdc.projection.mapping.transform.FieldTransform transform = TransformRegistry.get(step.config().type());
             if (transform == null) {
-                throw new IllegalStateException("未知的转换类型: " + step.config().type()
-                        + " (targetColumn=" + rule.targetColumn() + ")");
+                throw new IllegalStateException("未知的转换类型: " + step.config().type() + " (targetColumn=" + rule.targetColumn() + ")");
             }
             value = transform.apply(value, step.config(), ctx);
         }
@@ -293,27 +234,21 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
     /**
      * 查询扩展表数据：优先用行唯一键精确查询，回退到外键查询。
      */
-    private List<Map<String, Object>> queryExtraSource(SourceBinding overlay, TargetNode targetNode,
-                                                        Long tenantId, String fkValue,
-                                                        String lineUkValue) {
+    private List<Map<String, Object>> queryExtraSource(SourceBinding overlay, TargetNode targetNode, Long tenantId, String fkValue, String lineUkValue) {
         String tenantColumn = tenantColumnFor(overlay, targetNode);
         Map<String, Object> keys = new LinkedHashMap<>();
         keys.put(overlay.joinColumn(), fkValue);
-
         if (!targetNode.isRoot() && lineUkValue != null && !targetNode.uniqueKeyColumns().isEmpty()) {
             String lineUkCol = targetNode.uniqueKeyColumns().get(0);
             try {
                 Map<String, Object> refinedKeys = new LinkedHashMap<>(keys);
                 refinedKeys.put(lineUkCol, lineUkValue);
-                List<Map<String, Object>> rows = SourceRowQuery.query(
-                        sourceJdbcTemplate, overlay, tenantColumn, tenantId, refinedKeys);
+                List<Map<String, Object>> rows = SourceRowQuery.query(sourceJdbcTemplate, overlay, tenantColumn, tenantId, refinedKeys);
                 if (!rows.isEmpty()) return rows;
             } catch (Exception e) {
-                log.info( "扩展表行唯一键查询回退, table={}, ukCol={}, error={}",
-                        overlay.table(), lineUkCol, e.getMessage());
+                log.info("扩展表行唯一键查询回退, table={}, ukCol={}, error={}", overlay.table(), lineUkCol, e.getMessage());
             }
         }
-
         return SourceRowQuery.query(sourceJdbcTemplate, overlay, tenantColumn, tenantId, keys);
     }
 
@@ -327,9 +262,7 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
     private List<Map<String, Object>> queryNodeRows(JdbcNodePlan node, Long tenantId, String fkValue) {
         TargetNode targetNode = node.target();
         SourceBinding source = primarySource(node);
-        return SourceRowQuery.query(sourceJdbcTemplate, source,
-                tenantColumnFor(source, targetNode), tenantId,
-                SourceRowQuery.keysOf(source.joinColumn(), fkValue));
+        return SourceRowQuery.query(sourceJdbcTemplate, source, tenantColumnFor(source, targetNode), tenantId, SourceRowQuery.keysOf(source.joinColumn(), fkValue));
     }
 
     private SourceBinding primarySource(JdbcNodePlan node) {
@@ -354,7 +287,6 @@ public class AggregateJdbcSnapshotLoader implements SnapshotLoader<SnapshotNode>
         return null;
     }
 
-    private record DefaultTransformContext(
-            Map<String, Object> currentRow, Long tenantId, String aggregateId
-    ) implements TransformContext {}
+    private record DefaultTransformContext(Map<String, Object> currentRow, Long tenantId, String aggregateId) implements TransformContext {
+    }
 }

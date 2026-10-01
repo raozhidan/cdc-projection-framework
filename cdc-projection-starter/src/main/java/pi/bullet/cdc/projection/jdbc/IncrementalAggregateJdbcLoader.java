@@ -1,5 +1,8 @@
 package pi.bullet.cdc.projection.jdbc;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import cn.hutool.core.util.NumberUtil;
 import pi.bullet.cdc.projection.mapping.expr.ExpressionEngine;
 import pi.bullet.cdc.projection.mapping.ir.MergePolicy;
@@ -23,10 +26,8 @@ import pi.bullet.cdc.projection.spi.ProjectionBound;
 import pi.bullet.cdc.projection.spi.ProjectionTaskStore;
 import pi.bullet.cdc.projection.spi.SnapshotEventStore;
 import pi.bullet.cdc.projection.spi.SnapshotLoader;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -47,9 +48,8 @@ import java.util.Set;
  *
  * @author bullet
  */
-@Slf4j
 public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNode>, ProjectionBound {
-
+    private static final Logger log = LoggerFactory.getLogger(IncrementalAggregateJdbcLoader.class);
     private final JdbcProjectionPlan plan;
     private final JdbcTemplate sourceJdbcTemplate;
     private final TransactionTemplate sourceTransactionTemplate;
@@ -59,7 +59,6 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
     private final SnapshotEventStore snapshotStore;
     private final pi.bullet.cdc.projection.spi.IncrementalRouter incrementalRouter;
     private final pi.bullet.cdc.projection.spi.MergeResolver mergeResolver;
-
     /**
      * 任务事件序列读取器（可选）。
      *
@@ -69,64 +68,23 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
      */
     private final ProjectionTaskStore taskStore;
 
-    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan,
-                                           JdbcTemplate sourceJdbcTemplate,
-                                           TransactionTemplate sourceTransactionTemplate,
-                                           ExpressionEngine expressionEngine,
-                                           FieldTransformEngine transformEngine,
-                                           AggregateJdbcSnapshotLoader fallbackLoader) {
-        this(plan, sourceJdbcTemplate, sourceTransactionTemplate,
-                expressionEngine, transformEngine, fallbackLoader,
-                SnapshotEventStore.NOOP, null, null, null);
+    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan, JdbcTemplate sourceJdbcTemplate, TransactionTemplate sourceTransactionTemplate, ExpressionEngine expressionEngine, FieldTransformEngine transformEngine, AggregateJdbcSnapshotLoader fallbackLoader) {
+        this(plan, sourceJdbcTemplate, sourceTransactionTemplate, expressionEngine, transformEngine, fallbackLoader, SnapshotEventStore.NOOP, null, null, null);
     }
 
-    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan,
-                                           JdbcTemplate sourceJdbcTemplate,
-                                           TransactionTemplate sourceTransactionTemplate,
-                                           ExpressionEngine expressionEngine,
-                                           FieldTransformEngine transformEngine,
-                                           AggregateJdbcSnapshotLoader fallbackLoader,
-                                           SnapshotEventStore snapshotStore) {
-        this(plan, sourceJdbcTemplate, sourceTransactionTemplate,
-                expressionEngine, transformEngine, fallbackLoader,
-                snapshotStore, null, null, null);
+    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan, JdbcTemplate sourceJdbcTemplate, TransactionTemplate sourceTransactionTemplate, ExpressionEngine expressionEngine, FieldTransformEngine transformEngine, AggregateJdbcSnapshotLoader fallbackLoader, SnapshotEventStore snapshotStore) {
+        this(plan, sourceJdbcTemplate, sourceTransactionTemplate, expressionEngine, transformEngine, fallbackLoader, snapshotStore, null, null, null);
     }
 
-    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan,
-                                           JdbcTemplate sourceJdbcTemplate,
-                                           TransactionTemplate sourceTransactionTemplate,
-                                           ExpressionEngine expressionEngine,
-                                           FieldTransformEngine transformEngine,
-                                           AggregateJdbcSnapshotLoader fallbackLoader,
-                                           SnapshotEventStore snapshotStore,
-                                           pi.bullet.cdc.projection.spi.IncrementalRouter incrementalRouter) {
-        this(plan, sourceJdbcTemplate, sourceTransactionTemplate, expressionEngine, transformEngine,
-                fallbackLoader, snapshotStore, incrementalRouter, null, null);
+    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan, JdbcTemplate sourceJdbcTemplate, TransactionTemplate sourceTransactionTemplate, ExpressionEngine expressionEngine, FieldTransformEngine transformEngine, AggregateJdbcSnapshotLoader fallbackLoader, SnapshotEventStore snapshotStore, pi.bullet.cdc.projection.spi.IncrementalRouter incrementalRouter) {
+        this(plan, sourceJdbcTemplate, sourceTransactionTemplate, expressionEngine, transformEngine, fallbackLoader, snapshotStore, incrementalRouter, null, null);
     }
 
-    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan,
-                                           JdbcTemplate sourceJdbcTemplate,
-                                           TransactionTemplate sourceTransactionTemplate,
-                                           ExpressionEngine expressionEngine,
-                                           FieldTransformEngine transformEngine,
-                                           AggregateJdbcSnapshotLoader fallbackLoader,
-                                           SnapshotEventStore snapshotStore,
-                                           pi.bullet.cdc.projection.spi.IncrementalRouter incrementalRouter,
-                                           pi.bullet.cdc.projection.spi.MergeResolver mergeResolver) {
-        this(plan, sourceJdbcTemplate, sourceTransactionTemplate, expressionEngine, transformEngine,
-                fallbackLoader, snapshotStore, incrementalRouter, mergeResolver, null);
+    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan, JdbcTemplate sourceJdbcTemplate, TransactionTemplate sourceTransactionTemplate, ExpressionEngine expressionEngine, FieldTransformEngine transformEngine, AggregateJdbcSnapshotLoader fallbackLoader, SnapshotEventStore snapshotStore, pi.bullet.cdc.projection.spi.IncrementalRouter incrementalRouter, pi.bullet.cdc.projection.spi.MergeResolver mergeResolver) {
+        this(plan, sourceJdbcTemplate, sourceTransactionTemplate, expressionEngine, transformEngine, fallbackLoader, snapshotStore, incrementalRouter, mergeResolver, null);
     }
 
-    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan,
-                                           JdbcTemplate sourceJdbcTemplate,
-                                           TransactionTemplate sourceTransactionTemplate,
-                                           ExpressionEngine expressionEngine,
-                                           FieldTransformEngine transformEngine,
-                                           AggregateJdbcSnapshotLoader fallbackLoader,
-                                           SnapshotEventStore snapshotStore,
-                                           pi.bullet.cdc.projection.spi.IncrementalRouter incrementalRouter,
-                                           pi.bullet.cdc.projection.spi.MergeResolver mergeResolver,
-                                           ProjectionTaskStore taskStore) {
+    public IncrementalAggregateJdbcLoader(JdbcProjectionPlan plan, JdbcTemplate sourceJdbcTemplate, TransactionTemplate sourceTransactionTemplate, ExpressionEngine expressionEngine, FieldTransformEngine transformEngine, AggregateJdbcSnapshotLoader fallbackLoader, SnapshotEventStore snapshotStore, pi.bullet.cdc.projection.spi.IncrementalRouter incrementalRouter, pi.bullet.cdc.projection.spi.MergeResolver mergeResolver, ProjectionTaskStore taskStore) {
         this.plan = plan;
         this.sourceJdbcTemplate = sourceJdbcTemplate;
         this.sourceTransactionTemplate = sourceTransactionTemplate;
@@ -134,9 +92,7 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
         this.transformEngine = transformEngine;
         this.fallbackLoader = fallbackLoader;
         this.snapshotStore = snapshotStore == null ? SnapshotEventStore.NOOP : snapshotStore;
-        this.incrementalRouter = incrementalRouter != null
-                ? incrementalRouter
-                : new pi.bullet.cdc.projection.spi.DefaultIncrementalRouter();
+        this.incrementalRouter = incrementalRouter != null ? incrementalRouter : new pi.bullet.cdc.projection.spi.DefaultIncrementalRouter();
         this.mergeResolver = mergeResolver;
         this.taskStore = taskStore;
     }
@@ -151,103 +107,81 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
         // 0) 主路径：读任务事件序列（跨实例、多事件、含 DELETE），按序合并应用。
         //    任务写入成功由 complete 原子清理序列；失败重试时序列保留 → 增量重试不退化全量。
         if (taskStore != null) {
-            List<CdcEventPayload> events = taskStore.readPendingEvents(
-                    plan.projectionCode(), tenantId, aggregateId);
+            List<CdcEventPayload> events = taskStore.readPendingEvents(plan.projectionCode(), tenantId, aggregateId);
             if (!events.isEmpty()) {
                 if (taskStore.isNeedsFull(plan.projectionCode(), tenantId, aggregateId)) {
-                    log.info( "事件序列超限退化全量, projectionCode={}, tenantId={}, aggregateId={}",
-                            plan.projectionCode(), tenantId, aggregateId);
+                    log.info("事件序列超限退化全量, projectionCode={}, tenantId={}, aggregateId={}", plan.projectionCode(), tenantId, aggregateId);
                     return fallbackLoader.load(tenantId, aggregateId);
                 }
                 SnapshotResult<SnapshotNode> merged = buildMergedDelta(tenantId, aggregateId, events);
                 if (merged.getOutcome() == SnapshotOutcome.READY) {
                     return merged;
                 }
-                log.info( "事件序列合并未就绪退化全量, outcome={}, projectionCode={}, tenantId={}, aggregateId={}",
-                        merged.getOutcome(), plan.projectionCode(), tenantId, aggregateId);
+                log.info("事件序列合并未就绪退化全量, outcome={}, projectionCode={}, tenantId={}, aggregateId={}", merged.getOutcome(), plan.projectionCode(), tenantId, aggregateId);
                 return fallbackLoader.load(tenantId, aggregateId);
             }
         }
-
         EventContext ctx = CdcEventHolder.get(plan.projectionCode(), tenantId, aggregateId);
-
         if (ctx == null) {
             // 进程内未命中：查跨实例快照存储（Redis），还原表名与变更类型
-            SnapshotEventStore.EventContextSnapshot remote = snapshotStore.getContext(
-                    plan.projectionCode(), tenantId, aggregateId);
+            SnapshotEventStore.EventContextSnapshot remote = snapshotStore.getContext(plan.projectionCode(), tenantId, aggregateId);
             if (remote != null && remote.afterImage() != null && !remote.afterImage().isEmpty()) {
                 String remoteTable = remote.table();
                 String remoteChangeType = remote.changeType() != null ? remote.changeType() : "UNKNOWN";
                 if (remoteTable == null) {
                     // 仅保留 afterImage 的快照无法判断变更表类型，按根源表变更兜底。
-                    log.warn( "跨实例快照未携带表名按根源表变更兜底, projectionCode={}, tenantId={}, aggregateId={}",
-                            plan.projectionCode(), tenantId, aggregateId);
+                    log.warn("跨实例快照未携带表名按根源表变更兜底, projectionCode={}, tenantId={}, aggregateId={}", plan.projectionCode(), tenantId, aggregateId);
                     remoteTable = plan.root().base().table();
                 }
                 ctx = new EventContext(remoteTable, remoteChangeType, remote.afterImage());
-                log.info( "跨实例快照命中, table={}, changeType={}, projectionCode={}, tenantId={}, aggregateId={}",
-                        remoteTable, remoteChangeType, plan.projectionCode(), tenantId, aggregateId);
+                log.info("跨实例快照命中, table={}, changeType={}, projectionCode={}, tenantId={}, aggregateId={}", remoteTable, remoteChangeType, plan.projectionCode(), tenantId, aggregateId);
             }
         }
-
         if (ctx == null) {
             // 快照未命中，退化为全量加载
-            log.info( "快照未命中退化全量, projectionCode={}, tenantId={}, aggregateId={}",
-                    plan.projectionCode(), tenantId, aggregateId);
+            log.info("快照未命中退化全量, projectionCode={}, tenantId={}, aggregateId={}", plan.projectionCode(), tenantId, aggregateId);
             return fallbackLoader.load(tenantId, aggregateId);
         }
-
         String changedTable = ctx.table();
         Map<String, Object> afterImage = ctx.afterImage();
         boolean isDelete = ctx.isDelete();
-
-        log.info( "快照命中, table={}, changeType={}, projectionCode={}, tenantId={}, aggregateId={}",
-                changedTable, ctx.changeType(), plan.projectionCode(), tenantId, aggregateId);
-
+        log.info("快照命中, table={}, changeType={}, projectionCode={}, tenantId={}, aggregateId={}", changedTable, ctx.changeType(), plan.projectionCode(), tenantId, aggregateId);
         List<IncrementalRouter.IncrementalRoute> routes = incrementalRouter.route(plan.projectionCode(), changedTable, afterImage, isDelete, graph());
-        log.info( "增量路由, table={}, routeCount={}", changedTable, routes.size());
-
+        log.info("增量路由, table={}, routeCount={}", changedTable, routes.size());
         if (routes.isEmpty()) {
-            log.warn( "未知变更表, table={}, 退化全量加载", changedTable);
+            log.warn("未知变更表, table={}, 退化全量加载", changedTable);
             CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
             return fallbackLoader.load(tenantId, aggregateId);
         }
-
         IncrementalRouter.IncrementalRoute route = routes.get(0);
         TargetNode target = route.target();
-
         switch (route.action()) {
-            case UPSERT_ROOT:
-                return buildHeaderSnapshot(tenantId, aggregateId, afterImage, isDelete, null);
-            case MERGE_SUPPORT_ROOT:
-                log.info( "根 SUPPORT 源变更部分合并, table={}, target={}", changedTable, target.table());
-                return buildSupportRootMerge(tenantId, aggregateId, route.binding(), afterImage);
-            case UPSERT_CHILD_ROW:
-                return buildChildDelta(tenantId, aggregateId, target, afterImage, isDelete);
-            case MERGE_SUPPORT_CHILD:
-                log.info( "子目标 SUPPORT 源变更部分合并, table={}, parent={}", changedTable, target.table());
-                return buildChildExtraDelta(tenantId, aggregateId,
-                        new ChildExtraSourceMatch(route.target(), route.binding()), afterImage, isDelete);
-            case DELETE_ROW:
-                // 按目标是否根节点分流：根删除构建头表删除快照；子表删除走行级删除 delta，
-                // 修复 DELETE_ROW 一律走 buildHeaderSnapshot(isDelete=true) 导致子行删除被吞的缺陷。
-                if (route.target().isRoot()) {
-                    return buildHeaderSnapshot(tenantId, aggregateId, afterImage, true, null);
-                }
-                return buildChildDelta(tenantId, aggregateId, target, afterImage, true);
-            case IGNORE:
-                log.info( "增量路由忽略事件, table={}, projectionCode={}", changedTable, plan.projectionCode());
-                CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-                return SnapshotResult.<SnapshotNode>builder()
-                        .outcome(SnapshotOutcome.READY)
-                        .snapshot(new SnapshotNode(Map.of(), Map.of()))
-                        .ownerVersion(0L)
-                        .build();
-            case DEGRADE_FULL:
-            default:
-                log.info( "增量路由退化全量, table={}, action={}", changedTable, route.action());
-                CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-                return fallbackLoader.load(tenantId, aggregateId);
+        case UPSERT_ROOT: 
+            return buildHeaderSnapshot(tenantId, aggregateId, afterImage, isDelete, null);
+        case MERGE_SUPPORT_ROOT: 
+            log.info("根 SUPPORT 源变更部分合并, table={}, target={}", changedTable, target.table());
+            return buildSupportRootMerge(tenantId, aggregateId, route.binding(), afterImage);
+        case UPSERT_CHILD_ROW: 
+            return buildChildDelta(tenantId, aggregateId, target, afterImage, isDelete);
+        case MERGE_SUPPORT_CHILD: 
+            log.info("子目标 SUPPORT 源变更部分合并, table={}, parent={}", changedTable, target.table());
+            return buildChildExtraDelta(tenantId, aggregateId, new ChildExtraSourceMatch(route.target(), route.binding()), afterImage, isDelete);
+        case DELETE_ROW: 
+            // 按目标是否根节点分流：根删除构建头表删除快照；子表删除走行级删除 delta，
+            // 修复 DELETE_ROW 一律走 buildHeaderSnapshot(isDelete=true) 导致子行删除被吞的缺陷。
+            if (route.target().isRoot()) {
+                return buildHeaderSnapshot(tenantId, aggregateId, afterImage, true, null);
+            }
+            return buildChildDelta(tenantId, aggregateId, target, afterImage, true);
+        case IGNORE: 
+            log.info("增量路由忽略事件, table={}, projectionCode={}", changedTable, plan.projectionCode());
+            CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
+            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), Map.of())).ownerVersion(0L).build();
+        case DEGRADE_FULL: 
+        default: 
+            log.info("增量路由退化全量, table={}, action={}", changedTable, route.action());
+            CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
+            return fallbackLoader.load(tenantId, aggregateId);
         }
     }
 
@@ -269,31 +203,22 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
      * </ul>
      * Writer 端通过 UPSERT + 列级快照实现部分列更新，互不覆盖。
      */
-    private SnapshotResult<SnapshotNode> buildHeaderSnapshot(Long tenantId, String aggregateId,
-                                                              Map<String, Object> afterImage,
-                                                              boolean isDelete,
-                                                              String changedExtraTable) {
+    private SnapshotResult<SnapshotNode> buildHeaderSnapshot(Long tenantId, String aggregateId, Map<String, Object> afterImage, boolean isDelete, String changedExtraTable) {
         if (isDelete) {
             CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-            return SnapshotResult.<SnapshotNode>builder()
-                    .outcome(SnapshotOutcome.READY)
-                    .snapshot(new SnapshotNode(Map.of(), Map.of()))
-                    .ownerVersion(0L)
-                    .build();
+            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), Map.of())).ownerVersion(0L).build();
         }
-
         Map<String, Object> headerData;
         if (afterImage != null) {
             // 头表变更：直接用 afterImage 构建快照，不加载任何扩展表数据
             // Writer 端 UPSERT 只更新 afterImage 中的列
-                headerData = buildTargetSnapshot(afterImage, plan.root().target(), tenantId, aggregateId);
+            headerData = buildTargetSnapshot(afterImage, plan.root().target(), tenantId, aggregateId);
         } else if (changedExtraTable != null) {
             // 扩展表变更：加载头表基础数据（用于定位行），再只合并变更的那张扩展表
             headerData = loadHeaderFromSource(tenantId, aggregateId);
             if (headerData == null) {
                 CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-                return SnapshotResult.<SnapshotNode>builder()
-                        .outcome(SnapshotOutcome.NOT_FOUND).build();
+                return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.NOT_FOUND).build();
             }
             // 只合并变更的那张扩展表，不查询其他扩展表
             mergeSingleExtraSource(headerData, plan.root().target(), tenantId, aggregateId, changedExtraTable);
@@ -302,19 +227,12 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
             headerData = loadHeaderFromSource(tenantId, aggregateId);
             if (headerData == null) {
                 CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-                return SnapshotResult.<SnapshotNode>builder()
-                        .outcome(SnapshotOutcome.NOT_FOUND).build();
+                return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.NOT_FOUND).build();
             }
         }
-
         Long ownerVersion = extractOwnerVersion(headerData);
         CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-
-        return SnapshotResult.<SnapshotNode>builder()
-                .outcome(SnapshotOutcome.READY)
-                .snapshot(new SnapshotNode(headerData, Map.of()))
-                .ownerVersion(ownerVersion)
-                .build();
+        return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(headerData, Map.of())).ownerVersion(ownerVersion).build();
     }
 
     /**
@@ -328,8 +246,7 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
         if (aggregateColumn != null) {
             keys.put(aggregateColumn, aggregateId);
         }
-        List<Map<String, Object>> rows = SourceRowQuery.query(
-                sourceJdbcTemplate, source, root.tenantColumn(), tenantId, keys);
+        List<Map<String, Object>> rows = SourceRowQuery.query(sourceJdbcTemplate, source, root.tenantColumn(), tenantId, keys);
         if (rows.isEmpty()) return null;
         return buildTargetSnapshot(rows.get(0), root, tenantId, aggregateId);
     }
@@ -349,12 +266,8 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
      * ownerVersion 从源库头表行提取。读表头行尚未建立的极端滞后场景下，
      * Writer 返回技术失败重试，重试时事件缓存已清空，自动退化全量建行，闭环自愈。</p>
      */
-    private SnapshotResult<SnapshotNode> buildChildDelta(Long tenantId, String aggregateId,
-                                                          TargetNode childNode,
-                                                          Map<String, Object> afterImage,
-                                                          boolean isDelete) {
+    private SnapshotResult<SnapshotNode> buildChildDelta(Long tenantId, String aggregateId, TargetNode childNode, Map<String, Object> afterImage, boolean isDelete) {
         CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-
         // 头表存在性检查（不合并扩展表、不构建头表写入数据）。
         // ownerVersion 取 null（中性）：子行增量不携带 BASE 根 owner_version 作为候选，
         // 避免读表头行水位（可能因头表事件先落库而领先）将其 CAS 误判为 STALE_REJECTED，
@@ -366,7 +279,6 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
             return fallbackLoader.load(tenantId, aggregateId);
         }
         Long ownerVersion = null;
-
         if (isDelete) {
             // DELETE：用 beforeImage（afterImage 在 DELETE 事件中是 beforeImage）定位要删除的行
             Map<String, Object> deleteMarker = new LinkedHashMap<>();
@@ -379,39 +291,22 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
                 Object fk = getValue(afterImage, childNode.foreignKeyColumn());
                 if (fk != null) deleteMarker.put(childNode.foreignKeyColumn(), fk);
             }
-
             Map<TargetNode, List<SnapshotNode>> children = new LinkedHashMap<>();
             children.put(childNode, List.of(new SnapshotNode(deleteMarker, Map.of())));
-
-            return SnapshotResult.<SnapshotNode>builder()
-                    .outcome(SnapshotOutcome.READY)
-                    .snapshot(new SnapshotNode(Map.of(), children))
-                    .ownerVersion(ownerVersion)
-                    .build();
+            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), children)).ownerVersion(ownerVersion).build();
         }
-
         // INSERT/UPDATE：用 afterImage 构建行数据
         Map<String, Object> lineData = buildTargetSnapshot(afterImage, childNode, tenantId, aggregateId);
-
         // 合并子表自身的扩展表数据（如效期表等 extraSource）
-        String lineFkValue = getValue(afterImage, childNode.foreignKeyColumn()) != null
-                ? String.valueOf(getValue(afterImage, childNode.foreignKeyColumn()))
-                : aggregateId;
+        String lineFkValue = getValue(afterImage, childNode.foreignKeyColumn()) != null ? String.valueOf(getValue(afterImage, childNode.foreignKeyColumn())) : aggregateId;
         if (childNode.supportBindings() != null && !childNode.supportBindings().isEmpty()) {
             mergeTargetExtraSources(lineData, childNode, tenantId, lineFkValue);
         }
-
         // 标记为单行 delta：Writer 走单行 upsert 路径，禁止三路合并误删兄弟行
         lineData.put(SnapshotNode.DELTA_MARKER, true);
-
         Map<TargetNode, List<SnapshotNode>> children = new LinkedHashMap<>();
         children.put(childNode, List.of(new SnapshotNode(lineData, Map.of())));
-
-        return SnapshotResult.<SnapshotNode>builder()
-                .outcome(SnapshotOutcome.READY)
-                .snapshot(new SnapshotNode(Map.of(), children))
-                .ownerVersion(ownerVersion)
-                .build();
+        return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), children)).ownerVersion(ownerVersion).build();
     }
 
     /**
@@ -426,13 +321,11 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
      *   <li>事件序列由 complete 成功分支原子清理，本方法<b>不清理</b>（失败重试时保留）。</li>
      * </ul>
      */
-    private SnapshotResult<SnapshotNode> buildMergedDelta(Long tenantId, String aggregateId,
-                                                          List<CdcEventPayload> events) {
+    private SnapshotResult<SnapshotNode> buildMergedDelta(Long tenantId, String aggregateId, List<CdcEventPayload> events) {
         Map<String, Object> headerData = null;
         boolean headerDelete = false;
         boolean hasBaseRoot = false;
         Map<TargetNode, List<SnapshotNode>> children = new LinkedHashMap<>();
-
         for (CdcEventPayload ev : events) {
             if (ev == null || ev.table() == null || ev.table().isBlank()) {
                 continue;
@@ -442,14 +335,11 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
             if (image == null || image.isEmpty()) {
                 continue;
             }
-
-            List<IncrementalRouter.IncrementalRoute> routes = incrementalRouter.route(
-                    plan.projectionCode(), ev.table(), image, isDelete, graph());
+            List<IncrementalRouter.IncrementalRoute> routes = incrementalRouter.route(plan.projectionCode(), ev.table(), image, isDelete, graph());
             if (routes.isEmpty()) {
                 continue;
             }
             IncrementalRouter.IncrementalRoute route = routes.get(0);
-
             switch (route.action()) {
                 case UPSERT_ROOT -> {
                     headerData = buildTargetSnapshot(image, plan.root().target(), tenantId, aggregateId);
@@ -463,8 +353,7 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
                         addChildDelta(children, route.target(), image, tenantId, aggregateId, true);
                     }
                 }
-                case UPSERT_CHILD_ROW ->
-                        addChildDelta(children, route.target(), image, tenantId, aggregateId, false);
+                case UPSERT_CHILD_ROW -> addChildDelta(children, route.target(), image, tenantId, aggregateId, false);
                 case MERGE_SUPPORT_ROOT -> {
                     // 根 SUPPORT 补列：复用单事件轻量补列逻辑，按 joinKey/租户定位做部分 UPDATE，
                     // 不再退化全量（与单事件 MERGE_SUPPORT_ROOT 行为一致）。仅当同序列无 BASE 根事件
@@ -483,8 +372,7 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
                 case MERGE_SUPPORT_CHILD -> {
                     // 子 SUPPORT 补列：复用单事件轻量补列逻辑，delta 合并进 children 累加器，
                     // 由 Writer 按 DELTA_MARKER+SUPPORT_PATCH_MARKER 走部分 UPDATE。
-                    SnapshotResult<SnapshotNode> supChild = buildChildExtraDelta(tenantId, aggregateId,
-                            new ChildExtraSourceMatch(route.target(), route.binding()), image, isDelete);
+                    SnapshotResult<SnapshotNode> supChild = buildChildExtraDelta(tenantId, aggregateId, new ChildExtraSourceMatch(route.target(), route.binding()), image, isDelete);
                     SnapshotNode supChildNode = supChild.getSnapshot();
                     if (supChildNode != null && supChildNode.getChildren() != null) {
                         for (Map.Entry<TargetNode, List<SnapshotNode>> e : supChildNode.getChildren().entrySet()) {
@@ -498,12 +386,10 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
                 }
             }
         }
-
         if (headerDelete || (headerData == null && children.isEmpty())) {
             // 头表删除 / 无有效变更：退化全量（与单事件 DELETE_ROW(root) 一致的自愈语义）
             return fallbackLoader.load(tenantId, aggregateId);
         }
-
         Long ownerVersion;
         if (headerData == null) {
             // 仅子行事件（无头表事件）：ownerVersion 取 null（中性），同 buildChildDelta 语义，
@@ -524,12 +410,7 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
                 ownerVersion = extractOwnerVersion(headerData);
             }
         }
-
-        return SnapshotResult.<SnapshotNode>builder()
-                .outcome(SnapshotOutcome.READY)
-                .snapshot(new SnapshotNode(headerData, children))
-                .ownerVersion(ownerVersion)
-                .build();
+        return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(headerData, children)).ownerVersion(ownerVersion).build();
     }
 
     /**
@@ -538,9 +419,7 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
      * <p>与 {@link #buildChildDelta} 的单事件构造保持一致：DELETE 只携带定位列
      * （唯一键 + 外键），INSERT/UPDATE 携带转换后的行数据 + 子目标扩展表合并 + DELTA_MARKER。</p>
      */
-    private void addChildDelta(Map<TargetNode, List<SnapshotNode>> children, TargetNode childNode,
-                               Map<String, Object> image, Long tenantId, String aggregateId,
-                               boolean isDelete) {
+    private void addChildDelta(Map<TargetNode, List<SnapshotNode>> children, TargetNode childNode, Map<String, Object> image, Long tenantId, String aggregateId, boolean isDelete) {
         if (isDelete) {
             Map<String, Object> deleteMarker = new LinkedHashMap<>();
             deleteMarker.put(SnapshotNode.DELETE_MARKER, true);
@@ -550,21 +429,16 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
             }
             Object fk = getValue(image, childNode.foreignKeyColumn());
             if (fk != null) deleteMarker.put(childNode.foreignKeyColumn(), fk);
-            children.computeIfAbsent(childNode, k -> new ArrayList<>())
-                    .add(new SnapshotNode(deleteMarker, Map.of()));
+            children.computeIfAbsent(childNode, k -> new ArrayList<>()).add(new SnapshotNode(deleteMarker, Map.of()));
             return;
         }
-
         Map<String, Object> lineData = buildTargetSnapshot(image, childNode, tenantId, aggregateId);
-        String lineFkValue = getValue(image, childNode.foreignKeyColumn()) != null
-                ? String.valueOf(getValue(image, childNode.foreignKeyColumn()))
-                : aggregateId;
+        String lineFkValue = getValue(image, childNode.foreignKeyColumn()) != null ? String.valueOf(getValue(image, childNode.foreignKeyColumn())) : aggregateId;
         if (childNode.supportBindings() != null && !childNode.supportBindings().isEmpty()) {
             mergeTargetExtraSources(lineData, childNode, tenantId, lineFkValue);
         }
         lineData.put(SnapshotNode.DELTA_MARKER, true);
-        children.computeIfAbsent(childNode, k -> new ArrayList<>())
-                .add(new SnapshotNode(lineData, Map.of()));
+        children.computeIfAbsent(childNode, k -> new ArrayList<>()).add(new SnapshotNode(lineData, Map.of()));
     }
 
     /**
@@ -581,33 +455,24 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
      *   <li>{@code CUSTOM}：交给 {@link MergeResolver}，未注册时降级跳过冲突列。</li>
      * </ul>
      */
-    private SnapshotResult<SnapshotNode> buildSupportRootMerge(Long tenantId, String aggregateId,
-                                                               SourceBinding supportBinding,
-                                                               Map<String, Object> afterImage) {
+    private SnapshotResult<SnapshotNode> buildSupportRootMerge(Long tenantId, String aggregateId, SourceBinding supportBinding, Map<String, Object> afterImage) {
         TargetNode rootTarget = plan.root().target();
         // 不再回溯源库根表（loadHeaderFromSource）：冲突列判定改用静态 BASE 目标列集合，
         // 读表根行是否存在由 Writer 端按 SUPPORT 补列语义（只 UPDATE 不 INSERT）实测，
         // 行不存在 → 忽略，不建行、不退化全量。
         MergePolicy policy = rootTarget.mergePolicy() != null ? rootTarget.mergePolicy() : MergePolicy.PRIMARY_WINS;
-        Map<String, Object> supportData = buildSupportColumns(
-                resolveBaseTargetColumns(rootTarget), afterImage, supportBinding, policy, rootTarget);
+        Map<String, Object> supportData = buildSupportColumns(resolveBaseTargetColumns(rootTarget), afterImage, supportBinding, policy, rootTarget);
         if (supportData.isEmpty()) {
             // 无补列可写（全冲突/全排除/事件行空）：IGNORE，不写库、不建行。
-            log.info( "根 SUPPORT 补列为空, 忽略, table={}, projectionCode={}, aggregateId={}",
-                    supportBinding.table(), plan.projectionCode(), aggregateId);
+            log.info("根 SUPPORT 补列为空, 忽略, table={}, projectionCode={}, aggregateId={}", supportBinding.table(), plan.projectionCode(), aggregateId);
             CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-            return SnapshotResult.<SnapshotNode>builder()
-                    .outcome(SnapshotOutcome.READY)
-                    .snapshot(new SnapshotNode(Map.of(), Map.of()))
-                    .ownerVersion(null)
-                    .build();
+            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), Map.of())).ownerVersion(null).build();
         }
         supportData.put(SnapshotNode.SUPPORT_PATCH_MARKER, true);
         // 无租户列 SUPPORT 源表：补列按 joinKey 直接定位目标行，省略租户谓词。
         // joinKey 全局唯一时租户维度无意义，且避免 tenant=0 查不到行的历史坑。
         if (!supportBinding.hasTenantColumn()) {
-            String locatorCol = supportBinding.parentJoinColumn() != null
-                    ? supportBinding.parentJoinColumn() : supportBinding.joinColumn();
+            String locatorCol = supportBinding.parentJoinColumn() != null ? supportBinding.parentJoinColumn() : supportBinding.joinColumn();
             Object locatorVal = locatorCol != null ? getValue(afterImage, locatorCol) : null;
             if (locatorCol != null && locatorVal != null) {
                 supportData.put(SnapshotNode.SUPPORT_PATCH_LOCATOR, Map.of(locatorCol, locatorVal));
@@ -620,13 +485,8 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
         // 不该和根水位抢。详见 CdcRouteEngine 反查说明。
         Long ownerVersion = null;
         CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-        log.info( "根 SUPPORT 补列部分合并, table={}, 补列数={}, policy={}, aggregateId={}",
-                supportBinding.table(), supportData.size(), policy, aggregateId);
-        return SnapshotResult.<SnapshotNode>builder()
-                .outcome(SnapshotOutcome.READY)
-                .snapshot(new SnapshotNode(supportData, Map.of()))
-                .ownerVersion(ownerVersion)
-                .build();
+        log.info("根 SUPPORT 补列部分合并, table={}, 补列数={}, policy={}, aggregateId={}", supportBinding.table(), supportData.size(), policy, aggregateId);
+        return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(supportData, Map.of())).ownerVersion(ownerVersion).build();
     }
 
     /**
@@ -637,11 +497,7 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
      * 非冲突列直接补；冲突列按策略裁决。与全量回读严格一致，保证增量部分合并
      * 后得到的目标行与全量回读相同。</p>
      */
-    private Map<String, Object> buildSupportColumns(Set<String> baseTargetCols,
-                                                     Map<String, Object> supportRow,
-                                                     SourceBinding binding,
-                                                     MergePolicy policy,
-                                                     TargetNode targetNode) {
+    private Map<String, Object> buildSupportColumns(Set<String> baseTargetCols, Map<String, Object> supportRow, SourceBinding binding, MergePolicy policy, TargetNode targetNode) {
         Map<String, Object> supportData = new LinkedHashMap<>();
         if (supportRow == null || supportRow.isEmpty()) {
             return supportData;
@@ -676,13 +532,10 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
                     case FILL_MISSING -> {
                         // 无 BASE 现值可判，保守不写，避免覆盖非空 BASE 列
                     }
-                    case STRICT -> throw new IllegalStateException("MergePolicy.STRICT 冲突列: "
-                            + col + " (target=" + targetNode.table() + ", support=" + binding.table() + ")");
+                    case STRICT -> throw new IllegalStateException("MergePolicy.STRICT 冲突列: " + col + " (target=" + targetNode.table() + ", support=" + binding.table() + ")");
                     case CUSTOM -> {
                         if (mergeResolver != null) {
-                            Object resolved = mergeResolver.resolveConflict(
-                                    plan.projectionCode(), col, null, newValue,
-                                    targetNode.baseBinding(), binding, targetNode);
+                            Object resolved = mergeResolver.resolveConflict(plan.projectionCode(), col, null, newValue, targetNode.baseBinding(), binding, targetNode);
                             if (resolved != null) supportData.put(col, resolved);
                         }
                     }
@@ -745,9 +598,7 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
     }
 
     // ─── 工具方法 ───
-
-    private Map<String, Object> buildTargetSnapshot(Map<String, Object> sourceRow,
-                                                     TargetNode targetNode, Long tenantId, String fkValue) {
+    private Map<String, Object> buildTargetSnapshot(Map<String, Object> sourceRow, TargetNode targetNode, Long tenantId, String fkValue) {
         Map<String, Object> data = new LinkedHashMap<>(sourceRow == null ? Map.of() : sourceRow);
         if (targetNode.columnRules() == null || targetNode.columnRules().isEmpty()) {
             return data;
@@ -769,15 +620,13 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
                 }
                 data.put(rule.targetColumn(), value);
             } catch (Exception e) {
-                log.warn( "IR 字段转换异常降级, targetColumn={}, error={}",
-                        rule.targetColumn(), e.getMessage());
+                log.warn("IR 字段转换异常降级, targetColumn={}, error={}", rule.targetColumn(), e.getMessage());
             }
         }
         return data;
     }
 
-    private void mergeTargetExtraSources(Map<String, Object> data, TargetNode targetNode,
-                                          Long tenantId, String fkValue) {
+    private void mergeTargetExtraSources(Map<String, Object> data, TargetNode targetNode, Long tenantId, String fkValue) {
         if (targetNode.supportBindings() == null || targetNode.supportBindings().isEmpty()) {
             return;
         }
@@ -792,15 +641,12 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
             if (parentJoinColumn != null) {
                 Object parentValue = getValue(data, parentJoinColumn);
                 if (parentValue == null) {
-                    log.warn( "扩展表父侧关联列取值为空，跳过合并, table={}, parentJoinColumn={}, fk={}",
-                            binding.qualifiedName(), parentJoinColumn, fkValue);
+                    log.warn("扩展表父侧关联列取值为空，跳过合并, table={}, parentJoinColumn={}, fk={}", binding.qualifiedName(), parentJoinColumn, fkValue);
                     continue;
                 }
                 joinValue = parentValue.toString();
             }
-            List<Map<String, Object>> extraRows = SourceRowQuery.query(sourceJdbcTemplate, binding,
-                    targetNode.tenantColumn(), tenantId,
-                    SourceRowQuery.keysOf(binding.joinColumn(), joinValue));
+            List<Map<String, Object>> extraRows = SourceRowQuery.query(sourceJdbcTemplate, binding, targetNode.tenantColumn(), tenantId, SourceRowQuery.keysOf(binding.joinColumn(), joinValue));
             if (extraRows.isEmpty()) {
                 continue;
             }
@@ -825,51 +671,39 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
      * <p>优先使用 CdcEventHolder 中缓存的 afterImage；如果缓存未命中，
      * 从源库查询该扩展表。不查询其他未变更的扩展表。</p>
      */
-    private void mergeSingleExtraSource(Map<String, Object> data, TargetNode targetNode,
-                                          Long tenantId, String fkValue,
-                                          String changedExtraTable) {
+    private void mergeSingleExtraSource(Map<String, Object> data, TargetNode targetNode, Long tenantId, String fkValue, String changedExtraTable) {
         if (changedExtraTable == null || targetNode.supportBindings().isEmpty()) return;
-
         Set<String> existingLower = new java.util.LinkedHashSet<>();
         for (String key : data.keySet()) {
             existingLower.add(key.toLowerCase(Locale.ROOT));
         }
-
-        EventContext changedCtx = CdcEventHolder.get(
-                plan.projectionCode(), tenantId, fkValue);
+        EventContext changedCtx = CdcEventHolder.get(plan.projectionCode(), tenantId, fkValue);
         Map<String, Object> changedAfterImage = null;
         if (changedCtx != null && sameTable(changedCtx.table(), changedExtraTable)) {
             changedAfterImage = changedCtx.afterImage();
         }
-
         for (SourceBinding binding : targetNode.supportBindings()) {
-            if (!sameTable(binding.qualifiedName(), changedExtraTable)
-                    && !sameTable(binding.table(), changedExtraTable)) {
+            if (!sameTable(binding.qualifiedName(), changedExtraTable) && !sameTable(binding.table(), changedExtraTable)) {
                 continue;
             }
-
             Map<String, Object> extraData = changedAfterImage;
             if (extraData == null) {
                 // 关联值：声明了父侧关联列映射时按父行该列取值，否则沿用聚合键值透传
-            String parentJoinColumn = binding.parentJoinColumn();
-            String joinValue = fkValue;
-            if (parentJoinColumn != null) {
-                Object parentValue = getValue(data, parentJoinColumn);
-                if (parentValue == null) {
-                    log.warn( "扩展表父侧关联列取值为空，跳过合并, table={}, parentJoinColumn={}, fk={}",
-                            binding.qualifiedName(), parentJoinColumn, fkValue);
-                    continue;
+                String parentJoinColumn = binding.parentJoinColumn();
+                String joinValue = fkValue;
+                if (parentJoinColumn != null) {
+                    Object parentValue = getValue(data, parentJoinColumn);
+                    if (parentValue == null) {
+                        log.warn("扩展表父侧关联列取值为空，跳过合并, table={}, parentJoinColumn={}, fk={}", binding.qualifiedName(), parentJoinColumn, fkValue);
+                        continue;
+                    }
+                    joinValue = parentValue.toString();
                 }
-                joinValue = parentValue.toString();
-            }
-            List<Map<String, Object>> extraRows = SourceRowQuery.query(sourceJdbcTemplate, binding,
-                    targetNode.tenantColumn(), tenantId,
-                    SourceRowQuery.keysOf(binding.joinColumn(), joinValue));
+                List<Map<String, Object>> extraRows = SourceRowQuery.query(sourceJdbcTemplate, binding, targetNode.tenantColumn(), tenantId, SourceRowQuery.keysOf(binding.joinColumn(), joinValue));
                 if (!extraRows.isEmpty()) {
                     extraData = extraRows.get(0);
                 }
             }
-
             if (extraData != null) {
                 Set<String> excludeLower = new java.util.LinkedHashSet<>();
                 for (String ec : binding.excludeColumns()) {
@@ -881,8 +715,7 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
                     data.put(entry.getKey(), entry.getValue());
                     existingLower.add(colLower);
                 }
-                log.info( "增量扩展表合并, table={}, fk={}, 扩展列数={}",
-                        changedExtraTable, fkValue, extraData.size());
+                log.info("增量扩展表合并, table={}, fk={}, 扩展列数={}", changedExtraTable, fkValue, extraData.size());
             }
             break;
         }
@@ -920,7 +753,6 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
         return 0L;
     }
 
-
     private List<pi.bullet.cdc.projection.mapping.ir.ProjectionGraph.SourceHit> sourceHits(String tableName) {
         if (tableName == null || tableName.isBlank()) {
             return List.of();
@@ -943,56 +775,33 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
         return plan.graph();
     }
 
-    private record ChildExtraSourceMatch(TargetNode childNode, SourceBinding extraBinding) {}
+    private record ChildExtraSourceMatch(TargetNode childNode, SourceBinding extraBinding) {
+    }
 
-    private SnapshotResult<SnapshotNode> buildChildExtraDelta(Long tenantId, String aggregateId,
-                                                               ChildExtraSourceMatch match,
-                                                               Map<String, Object> afterImage,
-                                                               boolean isDelete) {
+    private SnapshotResult<SnapshotNode> buildChildExtraDelta(Long tenantId, String aggregateId, ChildExtraSourceMatch match, Map<String, Object> afterImage, boolean isDelete) {
         TargetNode childNode = match.childNode();
         SourceBinding extraBinding = match.extraBinding();
-
         // SUPPORT 只补列：子行生命周期由 BASE 源事件驱动，SUPPORT 行删除不删读表子行、
         // 不清补列 → 直接忽略。
         if (isDelete) {
-            log.info( "子 SUPPORT 删除事件忽略（子行由 BASE 管理）, table={}, projectionCode={}, aggregateId={}",
-                    extraBinding.table(), plan.projectionCode(), aggregateId);
+            log.info("子 SUPPORT 删除事件忽略（子行由 BASE 管理）, table={}, projectionCode={}, aggregateId={}", extraBinding.table(), plan.projectionCode(), aggregateId);
             CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-            return SnapshotResult.<SnapshotNode>builder()
-                    .outcome(SnapshotOutcome.READY)
-                    .snapshot(new SnapshotNode(Map.of(), Map.of()))
-                    .ownerVersion(null)
-                    .build();
+            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), Map.of())).ownerVersion(null).build();
         }
-
-        String lineKey = afterImage != null
-                ? String.valueOf(getValue(afterImage, extraBinding.joinColumn()))
-                : null;
+        String lineKey = afterImage != null ? String.valueOf(getValue(afterImage, extraBinding.joinColumn())) : null;
         if (lineKey == null || "null".equalsIgnoreCase(lineKey)) {
-            log.warn( "行扩展表变更无法定位父行, table={}, fkCol={}, 忽略",
-                    extraBinding.table(), extraBinding.joinColumn());
+            log.warn("行扩展表变更无法定位父行, table={}, fkCol={}, 忽略", extraBinding.table(), extraBinding.joinColumn());
             CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-            return SnapshotResult.<SnapshotNode>builder()
-                    .outcome(SnapshotOutcome.READY)
-                    .snapshot(new SnapshotNode(Map.of(), Map.of()))
-                    .ownerVersion(null)
-                    .build();
+            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), Map.of())).ownerVersion(null).build();
         }
-
         // 不再回溯源库子行/根表（loadParentLineData/loadHeaderFromSource）：仅依赖 binlog 快照
         // 构造补列；子行是否存在由 Writer 端 upsertOrDeleteLine(updateOnly) 实测，不存在 → 忽略。
         MergePolicy policy = childNode.mergePolicy() != null ? childNode.mergePolicy() : MergePolicy.PRIMARY_WINS;
-        Map<String, Object> supportCols = buildSupportColumns(
-                resolveBaseTargetColumns(childNode), afterImage, extraBinding, policy, childNode);
+        Map<String, Object> supportCols = buildSupportColumns(resolveBaseTargetColumns(childNode), afterImage, extraBinding, policy, childNode);
         if (supportCols.isEmpty()) {
-            log.info( "子 SUPPORT 补列为空, 忽略, table={}, projectionCode={}, aggregateId={}",
-                    extraBinding.table(), plan.projectionCode(), aggregateId);
+            log.info("子 SUPPORT 补列为空, 忽略, table={}, projectionCode={}, aggregateId={}", extraBinding.table(), plan.projectionCode(), aggregateId);
             CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-            return SnapshotResult.<SnapshotNode>builder()
-                    .outcome(SnapshotOutcome.READY)
-                    .snapshot(new SnapshotNode(Map.of(), Map.of()))
-                    .ownerVersion(null)
-                    .build();
+            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), Map.of())).ownerVersion(null).build();
         }
         // 保留子行定位列（租户/外键/唯一键），供 Writer 按 UPDATE 定位
         Map<String, Object> lineData = new LinkedHashMap<>(supportCols);
@@ -1013,19 +822,11 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
                 lineData.put(SnapshotNode.SUPPORT_PATCH_LOCATOR, Map.of(locatorCol, lineKey));
             }
         }
-
         Map<TargetNode, List<SnapshotNode>> children = new LinkedHashMap<>();
         children.put(childNode, List.of(new SnapshotNode(lineData, Map.of())));
         CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-
-        log.info( "行扩展表 SUPPORT 补列 delta, parentTable={}, extraTable={}, lineKey={}",
-                childNode.table(), extraBinding.table(), lineKey);
-
-        return SnapshotResult.<SnapshotNode>builder()
-                .outcome(SnapshotOutcome.READY)
-                .snapshot(new SnapshotNode(Map.of(), children))
-                .ownerVersion(null)
-                .build();
+        log.info("行扩展表 SUPPORT 补列 delta, parentTable={}, extraTable={}, lineKey={}", childNode.table(), extraBinding.table(), lineKey);
+        return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), children)).ownerVersion(null).build();
     }
 
     private Object getValue(Map<String, Object> row, String columnName) {
@@ -1036,7 +837,6 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
         return null;
     }
 
-    private record DefaultTransformContext(
-            Map<String, Object> currentRow, Long tenantId, String aggregateId
-    ) implements TransformContext {}
+    private record DefaultTransformContext(Map<String, Object> currentRow, Long tenantId, String aggregateId) implements TransformContext {
+    }
 }

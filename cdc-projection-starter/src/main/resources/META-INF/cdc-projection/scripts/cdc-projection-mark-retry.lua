@@ -2,7 +2,10 @@ local taskKey = KEYS[1]
 local queueKey = KEYS[2]
 local claimedKey = KEYS[3]
 local failedKey = KEYS[4]
-local member = ARGV[1]
+-- 入参 member 由 idMap 反查得到，恒为 {projectionCode}:{tenantId}:{aggregateId} 三段格式，
+-- 而队列/各类索引统一存 {tenantId}:{aggregateId}，必须先归一化，否则会写入带前缀的脏 member，
+-- 正确 member 无法重新入队，任务再也领取不到。
+local member = string.match(ARGV[1], '^[^:]+:(.*)$') or ARGV[1]
 local leaseToken = ARGV[2]
 local nextRetry = tonumber(ARGV[3])
 local technical = tonumber(ARGV[6])

@@ -10,12 +10,10 @@ import pi.bullet.cdc.projection.model.ProjectionTask;
 import pi.bullet.cdc.projection.model.TaskClaim;
 import pi.bullet.cdc.projection.spi.ProjectionTaskStore;
 import pi.bullet.cdc.projection.spi.RebuildInflightProvider;
-import lombok.Setter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.data.redis.core.StringRedisTemplate;
-
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -31,7 +29,7 @@ import java.util.*;
  * <ul>
  *     <li>合并登记对在途（CLAIMED 且租约有效）任务只合并版本/Scope/Revision，不破坏租约；</li>
  *     <li>每次领取前自动回收过期租约（CLAIMED 且 claimUntil 过期翻回 PENDING 重新入队），
-     * Worker 宕机后任务不会永久卡在 CLAIMED；</li>
+ * Worker 宕机后任务不会永久卡在 CLAIMED；</li>
  *     <li>FAILED/DEAD 任务进入 {@code failed:{projection}}/{@code dead:{projection}} 集合，
  *     供状态端点与死信处理消费，重新登记或完成时移出；</li>
  *     <li>完成任务（DONE）在 {@code complete} 时兜底移除队列 ZSet 的 member 与
@@ -47,12 +45,10 @@ import java.util.*;
  * @author bullet
  */
 public class RedisProjectionTaskStore implements ProjectionTaskStore {
-
     private static final Logger log = LoggerFactory.getLogger(RedisProjectionTaskStore.class);
     private static final int MAX_ERROR_SUMMARY_LENGTH = 512;
     private static final int CLAIM_BATCH_SIZE = 10;
     private static final int DEFAULT_MAX_EVENTS_PER_TASK = 32;
-
     private final StringRedisTemplate redis;
     private final RedisProjectionKeys keys;
     private final RedisScript<List> registerScript;
@@ -64,24 +60,13 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
     private final RedisScript<Long> updateStatusScript;
     private long doneTtlSeconds = 86400L;
     private int claimBatchSize = CLAIM_BATCH_SIZE;
-
     /**
      * 单任务事件序列长度阈值，超出后保留最近 N 条并标记 needsFull 退化全量。
      */
     private int maxEventsPerTask = DEFAULT_MAX_EVENTS_PER_TASK;
-
-    @Setter
     private boolean claimedGcEnabled = true;
 
-    public RedisProjectionTaskStore(StringRedisTemplate redis,
-                                    String namespace,
-                                    RedisScript<List> registerScript,
-                                    RedisScript<List> claimScript,
-                                    RedisScript<Long> reclaimExpiredLeasesScript,
-                                    RedisScript<Long> renewLeaseScript,
-                                    RedisScript<Long> completeScript,
-                                    RedisScript<Long> markRetryScript,
-                                    RedisScript<Long> updateStatusScript) {
+    public RedisProjectionTaskStore(StringRedisTemplate redis, String namespace, RedisScript<List> registerScript, RedisScript<List> claimScript, RedisScript<Long> reclaimExpiredLeasesScript, RedisScript<Long> renewLeaseScript, RedisScript<Long> completeScript, RedisScript<Long> markRetryScript, RedisScript<Long> updateStatusScript) {
         this.redis = redis;
         this.keys = new RedisProjectionKeys(namespace);
         this.registerScript = registerScript;
@@ -133,34 +118,18 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         String claimedKey = keys.claimedKey(projectionCode);
         String failedKey = keys.failedKey(projectionCode);
         String deadKey = keys.deadKey(projectionCode);
-
         long now = System.currentTimeMillis();
-
-        List<String> keysList = Arrays.asList(taskKey, queueKey, idSeqKey, idMapKey,
-                claimedKey, failedKey, deadKey);
-        List<String> args = new ArrayList<>(Arrays.asList(
-                member,
-                String.valueOf(register.getRequestedVersion()),
-                String.valueOf(register.getDirtyScope() != null ? register.getDirtyScope() : 0),
-                register.getSourceType().name(),
-                String.valueOf(now),
-                String.valueOf(tenantId),
-                projectionCode,
-                aggregateId
-        ));
+        List<String> keysList = Arrays.asList(taskKey, queueKey, idSeqKey, idMapKey, claimedKey, failedKey, deadKey);
+        List<String> args = new ArrayList<>(Arrays.asList(member, String.valueOf(register.getRequestedVersion()), String.valueOf(register.getDirtyScope() != null ? register.getDirtyScope() : 0), register.getSourceType().name(), String.valueOf(now), String.valueOf(tenantId), projectionCode, aggregateId));
         // 事件负载：随登记 Lua 原子追加到任务事件序列（同实例合并登记 + 增量负载一次性完成）
         args.add(payload == null ? "" : JSON.toJSONString(payload));
         args.add(String.valueOf(maxEventsPerTask));
-
         List<String> result = redis.execute(registerScript, keysList, args.toArray());
         if (result == null || result.size() < 2 || result.get(0) == null) {
-            throw new IllegalStateException("registerOrUpdate Lua 脚本返回异常: "
-                    + "projectionCode=" + projectionCode + ", tenantId=" + tenantId
-                    + ", aggregateId=" + aggregateId + ", result=" + result);
+            throw new IllegalStateException("registerOrUpdate Lua 脚本返回异常: " + "projectionCode=" + projectionCode + ", tenantId=" + tenantId + ", aggregateId=" + aggregateId + ", result=" + result);
         }
         Long taskId = Long.parseLong(result.get(0));
         Long taskRevision = Long.parseLong(result.get(1));
-
         return readTaskFromRedis(taskKey, taskId, tenantId, projectionCode, aggregateId, taskRevision);
     }
 
@@ -206,101 +175,75 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
             if (o == null) {
                 return null;
             }
-            return new CdcEventPayload(
-                    o.getString("table"),
-                    o.getString("changeType"),
-                    o.getJSONObject("afterImage"),
-                    o.getJSONObject("beforeImage"));
+            return new CdcEventPayload(o.getString("table"), o.getString("changeType"), o.getJSONObject("afterImage"), o.getJSONObject("beforeImage"));
         } catch (RuntimeException e) {
-            log.warn("解析事件负载失败将跳过该条, error={}, payload={}",
-                    e.getClass().getSimpleName(), abbreviate(raw));
+            log.warn("解析事件负载失败将跳过该条, error={}, payload={}", e.getClass().getSimpleName(), abbreviate(raw));
             return null;
         }
     }
 
     @Override
-    public TaskClaim claim(String projectionCode, String claimOwner, int leaseSeconds,
-                           LocalDateTime now, RebuildInflightProvider rebuildInflight) {
+    public TaskClaim claim(String projectionCode, String claimOwner, int leaseSeconds, LocalDateTime now, RebuildInflightProvider rebuildInflight) {
         try {
             return doClaim(projectionCode, claimOwner, leaseSeconds, now, rebuildInflight);
         } catch (RuntimeException e) {
-            log.warn("投影任务领取失败将空轮询, projectionCode={}, error={}",
-                    projectionCode, e.getMessage());
+            log.warn("投影任务领取失败将空轮询, projectionCode={}, error={}", projectionCode, e.getMessage());
             return TaskClaim.builder().build();
         }
     }
 
     @Override
-    public TaskClaim claimMember(String projectionCode, String member, String claimOwner,
-                                  int leaseSeconds, LocalDateTime now,
-                                  RebuildInflightProvider rebuildInflight) {
+    public TaskClaim claimMember(String projectionCode, String member, String claimOwner, int leaseSeconds, LocalDateTime now, RebuildInflightProvider rebuildInflight) {
         try {
             return doClaimMember(projectionCode, member, claimOwner, leaseSeconds, now, rebuildInflight);
         } catch (RuntimeException e) {
-            log.warn("投影任务定向领取失败将跳过通知, projectionCode={}, member={}, error={}",
-                    projectionCode, member, e.getMessage());
+            log.warn("投影任务定向领取失败将跳过通知, projectionCode={}, member={}, error={}", projectionCode, member, e.getMessage());
             return TaskClaim.builder().build();
         }
     }
 
-    private TaskClaim doClaimMember(String projectionCode, String member, String claimOwner,
-                                    int leaseSeconds, LocalDateTime now,
-                                    RebuildInflightProvider rebuildInflight) {
+    private TaskClaim doClaimMember(String projectionCode, String member, String claimOwner, int leaseSeconds, LocalDateTime now, RebuildInflightProvider rebuildInflight) {
         String[] parsed = parseMember(member);
         if (parsed == null) {
             return TaskClaim.builder().build();
         }
         Long tenantId = Long.parseLong(parsed[0]);
         String aggregateId = parsed[1];
-        if (rebuildInflight != null
-                && rebuildInflight.isRebuilding(projectionCode, tenantId, aggregateId)) {
+        if (rebuildInflight != null && rebuildInflight.isRebuilding(projectionCode, tenantId, aggregateId)) {
             return TaskClaim.builder().build();
         }
-
         long nowMs = toEpochMilli(now);
         String leaseToken = UUID.randomUUID().toString().replace("-", "");
         long leaseUntil = nowMs + leaseSeconds * 1000L;
         String taskKey = keys.taskKey(projectionCode, tenantId, aggregateId);
         String queueKey = keys.queueKey(projectionCode);
         String claimedKey = keys.claimedKey(projectionCode);
-
-        List<String> result = redis.execute(claimScript, Arrays.asList(taskKey, queueKey, claimedKey),
-                member, leaseToken, claimOwner, String.valueOf(leaseUntil), String.valueOf(nowMs));
+        List<String> result = redis.execute(claimScript, Arrays.asList(taskKey, queueKey, claimedKey), member, leaseToken, claimOwner, String.valueOf(leaseUntil), String.valueOf(nowMs));
         if (result == null || result.isEmpty() || result.get(0) == null) {
             return TaskClaim.builder().build();
         }
         Long taskId = Long.parseLong(result.get(0));
         Long claimedRevision = Long.parseLong(result.get(1));
         ensureTaskIdMemberIndex(taskId, projectionCode, member);
-        ProjectionTask task = readTaskFromRedis(taskKey, taskId, tenantId, projectionCode,
-                aggregateId, claimedRevision);
-        return TaskClaim.builder()
-                .task(task)
-                .leaseToken(leaseToken)
-                .claimedRevision(claimedRevision)
-                .build();
+        ProjectionTask task = readTaskFromRedis(taskKey, taskId, tenantId, projectionCode, aggregateId, claimedRevision);
+        return TaskClaim.builder().task(task).leaseToken(leaseToken).claimedRevision(claimedRevision).build();
     }
 
-    private TaskClaim doClaim(String projectionCode, String claimOwner, int leaseSeconds,
-                                LocalDateTime now, RebuildInflightProvider rebuildInflight) {
+    private TaskClaim doClaim(String projectionCode, String claimOwner, int leaseSeconds, LocalDateTime now, RebuildInflightProvider rebuildInflight) {
         String queueKey = keys.queueKey(projectionCode);
         String claimedKey = keys.claimedKey(projectionCode);
         long nowMs = toEpochMilli(now);
-
         // 先回收过期租约：CLAIMED 且 claimUntil < now 的任务翻回 PENDING 重新入队，
         // 避免 Worker 宕机后任务永久卡在 CLAIMED（正确性由 QueryWriter CAS 兜底）
         if (claimedGcEnabled) {
             reclaimExpiredLeases(projectionCode, now);
         }
-
         Set<String> candidates = redis.opsForZSet().rangeByScore(queueKey, 0, nowMs, 0, claimBatchSize);
         if (candidates == null || candidates.isEmpty()) {
             return TaskClaim.builder().build();
         }
-
         String leaseToken = UUID.randomUUID().toString().replace("-", "");
         long leaseUntil = nowMs + leaseSeconds * 1000L;
-
         for (String member : candidates) {
             String[] parsed = parseMember(member);
             if (parsed == null) {
@@ -308,17 +251,12 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
             }
             Long tenantId = Long.parseLong(parsed[0]);
             String aggregateId = parsed[1];
-
-            if (rebuildInflight != null
-                    && rebuildInflight.isRebuilding(projectionCode, tenantId, aggregateId)) {
+            if (rebuildInflight != null && rebuildInflight.isRebuilding(projectionCode, tenantId, aggregateId)) {
                 continue;
             }
-
             String taskKey = keys.taskKey(projectionCode, tenantId, aggregateId);
             List<String> keysList = Arrays.asList(taskKey, queueKey, claimedKey);
-            List<String> args = Arrays.asList(member, leaseToken, claimOwner,
-                    String.valueOf(leaseUntil), String.valueOf(nowMs));
-
+            List<String> args = Arrays.asList(member, leaseToken, claimOwner, String.valueOf(leaseUntil), String.valueOf(nowMs));
             List<String> result = redis.execute(claimScript, keysList, args.toArray());
             // 候选不可领取时 Lua 返回 nil，execute 结果为 null：跳过该候选继续尝试下一个
             if (result == null || result.isEmpty() || result.get(0) == null) {
@@ -327,17 +265,9 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
             Long taskId = Long.parseLong(result.get(0));
             Long claimedRevision = Long.parseLong(result.get(1));
             ensureTaskIdMemberIndex(taskId, projectionCode, member);
-
-            ProjectionTask task = readTaskFromRedis(taskKey, taskId, tenantId, projectionCode,
-                    aggregateId, claimedRevision);
-
-            return TaskClaim.builder()
-                    .task(task)
-                    .leaseToken(leaseToken)
-                    .claimedRevision(claimedRevision)
-                    .build();
+            ProjectionTask task = readTaskFromRedis(taskKey, taskId, tenantId, projectionCode, aggregateId, claimedRevision);
+            return TaskClaim.builder().task(task).leaseToken(leaseToken).claimedRevision(claimedRevision).build();
         }
-
         return TaskClaim.builder().build();
     }
 
@@ -357,13 +287,10 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
             String claimedKey = keys.claimedKey(projectionCode);
             String queueKey = keys.queueKey(projectionCode);
             String taskPrefix = String.format("%s:task:%s:", keys.getNamespace(), projectionCode);
-
-            Long result = redis.execute(reclaimExpiredLeasesScript, Arrays.asList(claimedKey, queueKey),
-                    taskPrefix, String.valueOf(toEpochMilli(now)));
+            Long result = redis.execute(reclaimExpiredLeasesScript, Arrays.asList(claimedKey, queueKey), taskPrefix, String.valueOf(toEpochMilli(now)));
             return result == null ? 0 : result.intValue();
         } catch (RuntimeException e) {
-            log.warn("投影任务租约回收失败将在下轮领取重试, projectionCode={}, error={}",
-                    projectionCode, e.getMessage());
+            log.warn("投影任务租约回收失败将在下轮领取重试, projectionCode={}, error={}", projectionCode, e.getMessage());
             return 0;
         }
     }
@@ -373,8 +300,7 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         try {
             return doScanReady(projectionCode, limit, now);
         } catch (RuntimeException e) {
-            log.warn("投影任务扫描失败返回空列表, projectionCode={}, error={}",
-                    projectionCode, e.getMessage());
+            log.warn("投影任务扫描失败返回空列表, projectionCode={}, error={}", projectionCode, e.getMessage());
             return Collections.emptyList();
         }
     }
@@ -382,12 +308,10 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
     private List<ProjectionTask> doScanReady(String projectionCode, int limit, LocalDateTime now) {
         String queueKey = keys.queueKey(projectionCode);
         long nowMs = toEpochMilli(now);
-
         Set<String> members = redis.opsForZSet().rangeByScore(queueKey, 0, nowMs, 0, limit);
         if (members == null || members.isEmpty()) {
             return Collections.emptyList();
         }
-
         List<ProjectionTask> tasks = new ArrayList<>();
         for (String member : members) {
             String[] parsed = parseMember(member);
@@ -397,13 +321,11 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
             Long tenantId = Long.parseLong(parsed[0]);
             String aggregateId = parsed[1];
             String taskKey = keys.taskKey(projectionCode, tenantId, aggregateId);
-
             ProjectionTask task = readTaskFromHash(taskKey);
             if (task != null && isReady(task, now)) {
                 tasks.add(task);
             }
         }
-
         return tasks;
     }
 
@@ -422,18 +344,13 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         if (member == null) {
             return false;
         }
-
         String[] parts = member.split(":", 3);
         String projectionCode = parts[0];
         Long tenantId = Long.parseLong(parts[1]);
         String aggregateId = parts[2];
-
         String taskKey = keys.taskKey(projectionCode, tenantId, aggregateId);
         String claimedKey = keys.claimedKey(projectionCode);
-
-        Long result = redis.execute(renewLeaseScript, Arrays.asList(taskKey, claimedKey),
-                member, leaseToken, claimOwner, String.valueOf(toEpochMilli(leaseUntil)));
-
+        Long result = redis.execute(renewLeaseScript, Arrays.asList(taskKey, claimedKey), member, leaseToken, claimOwner, String.valueOf(toEpochMilli(leaseUntil)));
         return result == 1L;
     }
 
@@ -452,30 +369,22 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         if (member == null) {
             return false;
         }
-
         String[] parts = member.split(":", 3);
         String projectionCode = parts[0];
         Long tenantId = Long.parseLong(parts[1]);
         String aggregateId = parts[2];
-
         String taskKey = keys.taskKey(projectionCode, tenantId, aggregateId);
         String claimedKey = keys.claimedKey(projectionCode);
         String idMapKey = keys.idMapKey();
         String failedKey = keys.failedKey(projectionCode);
         String deadKey = keys.deadKey(projectionCode);
         String queueKey = keys.queueKey(projectionCode);
-
-        Long result = redis.execute(completeScript, Arrays.asList(taskKey, claimedKey, idMapKey, failedKey, deadKey, queueKey),
-                member, leaseToken, String.valueOf(claimedRevision),
-                String.valueOf(System.currentTimeMillis()),
-                String.valueOf(doneTtlSeconds), String.valueOf(taskId));
-
+        Long result = redis.execute(completeScript, Arrays.asList(taskKey, claimedKey, idMapKey, failedKey, deadKey, queueKey), member, leaseToken, String.valueOf(claimedRevision), String.valueOf(System.currentTimeMillis()), String.valueOf(doneTtlSeconds), String.valueOf(taskId));
         return result == 1L;
     }
 
     @Override
-    public boolean markRetry(Long taskId, String leaseToken, LocalDateTime nextRetryAt,
-                             String errorCode, String errorSummary) {
+    public boolean markRetry(Long taskId, String leaseToken, LocalDateTime nextRetryAt, String errorCode, String errorSummary) {
         try {
             return doMarkRetry(taskId, leaseToken, nextRetryAt, errorCode, errorSummary, false);
         } catch (RuntimeException e) {
@@ -485,8 +394,7 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
     }
 
     @Override
-    public boolean markTechnicalRetry(Long taskId, String leaseToken, LocalDateTime nextRetryAt,
-                                      String errorCode, String errorSummary) {
+    public boolean markTechnicalRetry(Long taskId, String leaseToken, LocalDateTime nextRetryAt, String errorCode, String errorSummary) {
         try {
             return doMarkRetry(taskId, leaseToken, nextRetryAt, errorCode, errorSummary, true);
         } catch (RuntimeException e) {
@@ -495,30 +403,21 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         }
     }
 
-    private boolean doMarkRetry(Long taskId, String leaseToken, LocalDateTime nextRetryAt,
-                                 String errorCode, String errorSummary, boolean technical) {
+    private boolean doMarkRetry(Long taskId, String leaseToken, LocalDateTime nextRetryAt, String errorCode, String errorSummary, boolean technical) {
         String member = getMemberByTaskId(taskId, technical ? "markTechnicalRetry" : "markRetry");
         if (member == null) {
             return false;
         }
-
         String[] parts = member.split(":", 3);
         String projectionCode = parts[0];
         Long tenantId = Long.parseLong(parts[1]);
         String aggregateId = parts[2];
-
         String taskKey = keys.taskKey(projectionCode, tenantId, aggregateId);
         String queueKey = keys.queueKey(projectionCode);
         String claimedKey = keys.claimedKey(projectionCode);
         String failedKey = keys.failedKey(projectionCode);
-
         long retryMs = toEpochMilli(nextRetryAt);
-        Long result = redis.execute(markRetryScript, Arrays.asList(taskKey, queueKey, claimedKey, failedKey),
-                member, leaseToken, String.valueOf(retryMs),
-                errorCode != null ? errorCode : "",
-                abbreviate(errorSummary),
-                technical ? "1" : "0");
-
+        Long result = redis.execute(markRetryScript, Arrays.asList(taskKey, queueKey, claimedKey, failedKey), member, leaseToken, String.valueOf(retryMs), errorCode != null ? errorCode : "", abbreviate(errorSummary), technical ? "1" : "0");
         return result == 1L;
     }
 
@@ -532,40 +431,29 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         return updateStatus(taskId, leaseToken, "DEAD", null, null);
     }
 
-    private boolean updateStatus(Long taskId, String leaseToken, String status,
-                                 String errorCode, String errorSummary) {
+    private boolean updateStatus(Long taskId, String leaseToken, String status, String errorCode, String errorSummary) {
         try {
             return doUpdateStatus(taskId, leaseToken, status, errorCode, errorSummary);
         } catch (RuntimeException e) {
-            log.warn("投影任务状态更新失败, taskId={}, status={}, error={}",
-                    taskId, status, e.getMessage());
+            log.warn("投影任务状态更新失败, taskId={}, status={}, error={}", taskId, status, e.getMessage());
             return false;
         }
     }
 
-    private boolean doUpdateStatus(Long taskId, String leaseToken, String status,
-                                    String errorCode, String errorSummary) {
+    private boolean doUpdateStatus(Long taskId, String leaseToken, String status, String errorCode, String errorSummary) {
         String member = getMemberByTaskId(taskId, "updateStatus:" + status);
         if (member == null) {
             return false;
         }
-
         String[] parts = member.split(":", 3);
         String projectionCode = parts[0];
         Long tenantId = Long.parseLong(parts[1]);
         String aggregateId = parts[2];
-
         String taskKey = keys.taskKey(projectionCode, tenantId, aggregateId);
         String claimedKey = keys.claimedKey(projectionCode);
         String failedKey = keys.failedKey(projectionCode);
         String deadKey = keys.deadKey(projectionCode);
-
-        Long result = redis.execute(updateStatusScript,
-                Arrays.asList(taskKey, claimedKey, failedKey, deadKey),
-                member, leaseToken, status, String.valueOf(System.currentTimeMillis()),
-                errorCode != null ? errorCode : "",
-                abbreviate(errorSummary));
-
+        Long result = redis.execute(updateStatusScript, Arrays.asList(taskKey, claimedKey, failedKey, deadKey), member, leaseToken, status, String.valueOf(System.currentTimeMillis()), errorCode != null ? errorCode : "", abbreviate(errorSummary));
         return result == 1L;
     }
 
@@ -574,8 +462,7 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         try {
             return doFindByStatus(projectionCode, status, limit);
         } catch (RuntimeException e) {
-            log.warn("投影任务按状态查询失败, projectionCode={}, status={}, error={}",
-                    projectionCode, status, e.getMessage());
+            log.warn("投影任务按状态查询失败, projectionCode={}, status={}, error={}", projectionCode, status, e.getMessage());
             return Collections.emptyList();
         }
     }
@@ -592,12 +479,9 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
             log.warn("投影任务按状态查询需要明确的 projectionCode, status={}", status);
             return Collections.emptyList();
         }
-
         String queueKey = keys.queueKey(projectionCode);
         String claimedKey = keys.claimedKey(projectionCode);
-
         List<ProjectionTask> tasks = new ArrayList<>();
-
         if (status == TaskStatus.PENDING || status == TaskStatus.RETRY_WAIT) {
             long now = System.currentTimeMillis();
             Set<String> members = redis.opsForZSet().rangeByScore(queueKey, 0, now, 0, limit);
@@ -622,8 +506,7 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
                 }
             }
         } else if (status == TaskStatus.FAILED || status == TaskStatus.DEAD) {
-            String setKey = status == TaskStatus.FAILED
-                    ? keys.failedKey(projectionCode) : keys.deadKey(projectionCode);
+            String setKey = status == TaskStatus.FAILED ? keys.failedKey(projectionCode) : keys.deadKey(projectionCode);
             Set<String> members = redis.opsForSet().members(setKey);
             if (members != null) {
                 int count = 0;
@@ -638,7 +521,6 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
             }
         }
         // DONE：完成任务按 doneTtlSeconds 过期，不维护索引，返回空
-
         return tasks;
     }
 
@@ -646,8 +528,7 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         String idMapKey = keys.idMapKey();
         Object member = redis.opsForHash().get(idMapKey, String.valueOf(taskId));
         if (member == null) {
-            log.warn("投影任务缺少 taskId 反查索引, action={}, taskId={}, idMapKey={}",
-                    action, taskId, idMapKey);
+            log.warn("投影任务缺少 taskId 反查索引, action={}, taskId={}, idMapKey={}", action, taskId, idMapKey);
             return null;
         }
         return member.toString();
@@ -657,33 +538,12 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         redis.opsForHash().put(keys.idMapKey(), String.valueOf(taskId), projectionCode + ":" + member);
     }
 
-    private ProjectionTask readTaskFromRedis(String taskKey, Long taskId, Long tenantId,
-                                              String projectionCode, String aggregateId, Long revision) {
+    private ProjectionTask readTaskFromRedis(String taskKey, Long taskId, Long tenantId, String projectionCode, String aggregateId, Long revision) {
         Map<Object, Object> hash = redis.opsForHash().entries(taskKey);
         if (hash.isEmpty()) {
             return null;
         }
-
-        return ProjectionTask.builder()
-                .id(taskId)
-                .tenantId(tenantId)
-                .projectionCode(projectionCode)
-                .aggregateId(aggregateId)
-                .requestedVersion(getLong(hash, "requestedVersion"))
-                .dirtyScope(getInt(hash, "dirtyScope"))
-                .taskRevision(revision)
-                .taskStatus(getStatus(hash, "taskStatus"))
-                .attemptCount(getInt(hash, "attemptCount"))
-                .techAttempts(getInt(hash, "techAttempts"))
-                .nextRetryAt(getDateTime(hash, "nextRetryAt"))
-                .claimOwner(getString(hash, "claimOwner"))
-                .claimUntil(getDateTime(hash, "claimUntil"))
-                .leaseToken(getString(hash, "leaseToken"))
-                .sourceType(getSourceType(hash, "sourceType"))
-                .lastErrorCode(getString(hash, "errorCode"))
-                .lastErrorSummary(getString(hash, "errorSummary"))
-                .version(getLong(hash, "version"))
-                .build();
+        return ProjectionTask.builder().id(taskId).tenantId(tenantId).projectionCode(projectionCode).aggregateId(aggregateId).requestedVersion(getLong(hash, "requestedVersion")).dirtyScope(getInt(hash, "dirtyScope")).taskRevision(revision).taskStatus(getStatus(hash, "taskStatus")).attemptCount(getInt(hash, "attemptCount")).techAttempts(getInt(hash, "techAttempts")).nextRetryAt(getDateTime(hash, "nextRetryAt")).claimOwner(getString(hash, "claimOwner")).claimUntil(getDateTime(hash, "claimUntil")).leaseToken(getString(hash, "leaseToken")).sourceType(getSourceType(hash, "sourceType")).lastErrorCode(getString(hash, "errorCode")).lastErrorSummary(getString(hash, "errorSummary")).version(getLong(hash, "version")).build();
     }
 
     private ProjectionTask readTaskFromHash(String taskKey) {
@@ -691,27 +551,7 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         if (hash.isEmpty()) {
             return null;
         }
-
-        return ProjectionTask.builder()
-                .id(getLong(hash, "id"))
-                .tenantId(getLong(hash, "tenantId"))
-                .projectionCode(getString(hash, "projectionCode"))
-                .aggregateId(getString(hash, "aggregateId"))
-                .requestedVersion(getLong(hash, "requestedVersion"))
-                .dirtyScope(getInt(hash, "dirtyScope"))
-                .taskRevision(getLong(hash, "taskRevision"))
-                .taskStatus(getStatus(hash, "taskStatus"))
-                .attemptCount(getInt(hash, "attemptCount"))
-                .techAttempts(getInt(hash, "techAttempts"))
-                .nextRetryAt(getDateTime(hash, "nextRetryAt"))
-                .claimOwner(getString(hash, "claimOwner"))
-                .claimUntil(getDateTime(hash, "claimUntil"))
-                .leaseToken(getString(hash, "leaseToken"))
-                .sourceType(getSourceType(hash, "sourceType"))
-                .lastErrorCode(getString(hash, "errorCode"))
-                .lastErrorSummary(getString(hash, "errorSummary"))
-                .version(getLong(hash, "version"))
-                .build();
+        return ProjectionTask.builder().id(getLong(hash, "id")).tenantId(getLong(hash, "tenantId")).projectionCode(getString(hash, "projectionCode")).aggregateId(getString(hash, "aggregateId")).requestedVersion(getLong(hash, "requestedVersion")).dirtyScope(getInt(hash, "dirtyScope")).taskRevision(getLong(hash, "taskRevision")).taskStatus(getStatus(hash, "taskStatus")).attemptCount(getInt(hash, "attemptCount")).techAttempts(getInt(hash, "techAttempts")).nextRetryAt(getDateTime(hash, "nextRetryAt")).claimOwner(getString(hash, "claimOwner")).claimUntil(getDateTime(hash, "claimUntil")).leaseToken(getString(hash, "leaseToken")).sourceType(getSourceType(hash, "sourceType")).lastErrorCode(getString(hash, "errorCode")).lastErrorSummary(getString(hash, "errorSummary")).version(getLong(hash, "version")).build();
     }
 
     private ProjectionTask readTaskFromMember(String member, String projectionCode) {
@@ -791,7 +631,7 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
         String aggregateId = member.substring(idx + 1);
         try {
             Long.parseLong(tenantPart);
-            return new String[]{tenantPart, aggregateId};
+            return new String[] {tenantPart, aggregateId};
         } catch (NumberFormatException ignored) {
             return null;
         }
@@ -799,7 +639,10 @@ public class RedisProjectionTaskStore implements ProjectionTaskStore {
 
     private String abbreviate(String value) {
         if (value == null) return null;
-        return value.length() <= MAX_ERROR_SUMMARY_LENGTH ? value : 
-                value.substring(0, MAX_ERROR_SUMMARY_LENGTH);
+        return value.length() <= MAX_ERROR_SUMMARY_LENGTH ? value : value.substring(0, MAX_ERROR_SUMMARY_LENGTH);
+    }
+
+    public void setClaimedGcEnabled(final boolean claimedGcEnabled) {
+        this.claimedGcEnabled = claimedGcEnabled;
     }
 }

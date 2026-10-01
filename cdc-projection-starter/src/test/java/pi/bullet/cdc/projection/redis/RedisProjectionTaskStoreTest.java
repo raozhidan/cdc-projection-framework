@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -264,8 +265,18 @@ class RedisProjectionTaskStoreTest {
 
         assertTrue(store.markFailed(claim.task().get().getId(), claim.getLeaseToken(), "WRITE_TIMEOUT", "summary"));
         assertEquals(1, store.findByStatus("order-summary", TaskStatus.FAILED, 10).size());
+        // markFailed 必须真正从 claimed 释放正确 member（修复前 HDEL 用未归一化 member 命中不到）
+        assertFalse(redisTemplate.opsForHash().hasKey(
+                "cdc:projection:claimed:order-summary", RedisProjectionKeys.member(42L, "A")),
+                "markFailed 后应从 claimed 释放 member");
 
-        assertTrue(store.markDead(claim.task().get().getId(), claim.getLeaseToken()));
+        // DEAD 前需重新领取，否则租约 token 已不匹配；直接复用前一步的 taskId 无法再标记。
+        // 重新登记激活任务并领取后再标 DEAD。
+        store.registerOrUpdate(register(42L, "order-summary", "A", 2L, 0b0010));
+        TaskClaim reclaimedClaim = store.claim("order-summary", "worker-1", 60,
+                LocalDateTime.now(), null);
+        assertTrue(reclaimedClaim.task().isPresent());
+        assertTrue(store.markDead(reclaimedClaim.task().get().getId(), reclaimedClaim.getLeaseToken()));
         assertEquals(1, store.findByStatus("order-summary", TaskStatus.DEAD, 10).size());
         assertTrue(store.findByStatus("order-summary", TaskStatus.FAILED, 10).isEmpty(),
                 "DEAD 后不再出现在 FAILED 集合");
@@ -353,8 +364,11 @@ class RedisProjectionTaskStoreTest {
     }
 
     @Test
-    @DisplayName("退避重试：markRetry 后任务进入 RETRY_WAIT 并重新入队")
+    @DisplayName("退避重试：markRetry 后任务以正确 member 重新入队并可被再次领取")
     void markRetryBacksOff() {
+        String queueKey = "cdc:projection:queue:order-summary";
+        String claimedKey = "cdc:projection:claimed:order-summary";
+        String member = RedisProjectionKeys.member(42L, "A");
         store.registerOrUpdate(register(42L, "order-summary", "A", 1L, 0b0001));
         LocalDateTime now = LocalDateTime.now();
         TaskClaim claim = store.claim("order-summary", "worker-1", 60, now, null);
@@ -362,6 +376,19 @@ class RedisProjectionTaskStoreTest {
         LocalDateTime nextRetry = now.plusSeconds(5);
         boolean ok = store.markRetry(t.getId(), claim.getLeaseToken(), nextRetry, "DEP_UNRESOLVED", "upstream not ready");
         assertTrue(ok);
+
+        // claimed 索引应释放正确 member，且不得残留带 projectionCode 前缀的脏项
+        assertFalse(redisTemplate.opsForHash().hasKey(claimedKey, member), "重试后应释放 claimed member");
+        assertFalse(redisTemplate.opsForHash().hasKey(claimedKey, "order-summary:" + member),
+                "claimed 不得出现带 projectionCode 前缀的脏项");
+
+        // 队列必须含正确格式 member（而不是带前缀的 member），到达重试时间后可被再次领取
+        assertNotNull(redisTemplate.opsForZSet().score(queueKey, member), "队列应含正确格式 member");
+        assertNull(redisTemplate.opsForZSet().score(queueKey, "order-summary:" + member),
+                "队列不得出现带 projectionCode 前缀的 member");
+        TaskClaim second = store.claim("order-summary", "worker-2", 60, nextRetry, null);
+        assertTrue(second.task().isPresent(), "重试到期后任务应能被再次领取");
+        assertEquals("worker-2", second.task().get().getClaimOwner());
     }
 
     @Test
@@ -387,14 +414,22 @@ class RedisProjectionTaskStoreTest {
     }
 
     @Test
-    @DisplayName("续租：renewLease 成功延长租约")
+    @DisplayName("续租：renewLease 成功延长租约且不污染 claimed 索引")
     void renewLeaseSucceeds() {
+        String claimedKey = "cdc:projection:claimed:order-summary";
+        String member = RedisProjectionKeys.member(42L, "A");
         store.registerOrUpdate(register(42L, "order-summary", "A", 1L, 0b0001));
         LocalDateTime now = LocalDateTime.now();
         TaskClaim claim = store.claim("order-summary", "worker-1", 60, now, null);
         ProjectionTask t = claim.task().orElseThrow();
         boolean ok = store.renewLease(t.getId(), claim.getLeaseToken(), "worker-1", now.plusSeconds(120));
         assertTrue(ok);
+
+        // claimed 只保留正确 member，不得新增带 projectionCode 前缀的脏项
+        assertEquals(1, redisTemplate.opsForHash().size(claimedKey), "claimed 应只有一个 member");
+        assertTrue(redisTemplate.opsForHash().hasKey(claimedKey, member), "claimed 应保留正确 member");
+        assertFalse(redisTemplate.opsForHash().hasKey(claimedKey, "order-summary:" + member),
+                "续租不得写入带 projectionCode 前缀的脏项");
     }
 
     @Test

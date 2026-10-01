@@ -16,7 +16,7 @@ import java.util.function.BooleanSupplier;
  * {@code spring-boot-starter-actuator}。本模块 pom 只声明了
  * {@code cdc-projection-core}、{@code spring-boot-autoconfigure}、
  * {@code spring-boot-starter-data-redis}、{@code spring-jdbc}、{@code rocketmq-client-java}、
- * {@code fastjson2}、{@code hutool-core} 与 optional 的 {@code spring-web}、{@code lombok}；
+ * {@code fastjson2}、{@code hutool-core} 与 optional 的 {@code spring-web}；
  * 父 pom 只通过导入 {@code spring-boot-dependencies} BOM 做版本管理，不引入 actuator 坐标。
  * 本组件刻意不为一个可选探测器引入 actuator 依赖，因此直接 implements
  * {@code HealthIndicator} 会导致编译失败。应用侧如需标准健康端点，见下方适配方式。</p>

@@ -1,5 +1,8 @@
 package pi.bullet.cdc.projection.redis;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pi.bullet.cdc.projection.autoconfigure.CdcProjectionProperties;
 import pi.bullet.cdc.projection.runtime.ProjectionRouteRegistry;
 import pi.bullet.cdc.projection.runtime.ProjectionWorker;
@@ -8,9 +11,7 @@ import pi.bullet.cdc.projection.spi.ProjectionTrigger;
 import pi.bullet.cdc.projection.spi.RebuildInflightProvider;
 import pi.bullet.cdc.projection.worker.CdcProjectionWorkerLifecycle;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.SmartInitializingSingleton;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -23,9 +24,8 @@ import java.util.Map;
  *
  * @author bullet
  */
-@Slf4j
 public class RedisNotificationLifecycle implements SmartInitializingSingleton, AutoCloseable {
-
+    private static final Logger log = LoggerFactory.getLogger(RedisNotificationLifecycle.class);
     private final StringRedisTemplate redis;
     private final CdcProjectionProperties properties;
     private final ProjectionTrigger trigger;
@@ -36,14 +36,7 @@ public class RedisNotificationLifecycle implements SmartInitializingSingleton, A
     private final RebuildInflightProvider rebuildInflight;
     private volatile RedisNotifyListener listener;
 
-    public RedisNotificationLifecycle(StringRedisTemplate redis,
-                                       CdcProjectionProperties properties,
-                                       ProjectionTrigger trigger,
-                                       ProjectionRouteRegistry registry,
-                                       ProjectionTaskStore taskStore,
-                                       CdcProjectionWorkerLifecycle workerLifecycle,
-                                       String claimOwner,
-                                       RebuildInflightProvider rebuildInflight) {
+    public RedisNotificationLifecycle(StringRedisTemplate redis, CdcProjectionProperties properties, ProjectionTrigger trigger, ProjectionRouteRegistry registry, ProjectionTaskStore taskStore, CdcProjectionWorkerLifecycle workerLifecycle, String claimOwner, RebuildInflightProvider rebuildInflight) {
         this.redis = redis;
         this.properties = properties;
         this.trigger = trigger;
@@ -58,21 +51,11 @@ public class RedisNotificationLifecycle implements SmartInitializingSingleton, A
     public void afterSingletonsInstantiated() {
         List<String> codes = new ArrayList<>(registry.projectionCodes());
         if (codes.isEmpty()) {
-            log.info( "Redis 通知监听跳过：无已注册投影");
+            log.info("Redis 通知监听跳过：无已注册投影");
             return;
         }
         Map<String, ProjectionWorker> workers = workerLifecycle.getWorkerByProjectionCode();
-        RedisNotifyListener l = new RedisNotifyListener(
-                redis,
-                properties.getRedis().getNamespace(),
-                trigger,
-                codes,
-                properties.getNotify().getListenerRetryBackoffMillis(),
-                taskStore,
-                workers::get,
-                claimOwner,
-                properties.getWorker().getLeaseSeconds(),
-                rebuildInflight);
+        RedisNotifyListener l = new RedisNotifyListener(redis, properties.getRedis().getNamespace(), trigger, codes, properties.getNotify().getListenerRetryBackoffMillis(), taskStore, workers::get, claimOwner, properties.getWorker().getLeaseSeconds(), rebuildInflight);
         l.start();
         this.listener = l;
     }

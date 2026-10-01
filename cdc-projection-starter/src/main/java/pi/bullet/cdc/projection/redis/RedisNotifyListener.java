@@ -1,5 +1,8 @@
 package pi.bullet.cdc.projection.redis;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pi.bullet.cdc.projection.spi.ProjectionTrigger;
 import pi.bullet.cdc.projection.model.ProjectionTask;
 import pi.bullet.cdc.projection.model.TaskClaim;
@@ -7,9 +10,7 @@ import pi.bullet.cdc.projection.runtime.ProjectionWorker;
 import pi.bullet.cdc.projection.spi.ProjectionTaskStore;
 import pi.bullet.cdc.projection.spi.RebuildInflightProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.QueryTimeoutException;
-
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,11 +28,9 @@ import java.util.function.Function;
  *
  * @author bullet
  */
-@Slf4j
 public class RedisNotifyListener {
-
+    private static final Logger log = LoggerFactory.getLogger(RedisNotifyListener.class);
     private static final long BLOCK_TIMEOUT_SECONDS = 5;
-
     private final StringRedisTemplate redis;
     private final RedisProjectionKeys keys;
     private final ProjectionTrigger trigger;
@@ -45,25 +44,11 @@ public class RedisNotifyListener {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final List<Thread> threads = new ArrayList<>();
 
-    public RedisNotifyListener(StringRedisTemplate redis,
-                                String namespace,
-                                ProjectionTrigger trigger,
-                                List<String> projectionCodes,
-                                long retryBackoffMillis) {
-        this(redis, namespace, trigger, projectionCodes, retryBackoffMillis,
-                null, code -> null, null, 0, null);
+    public RedisNotifyListener(StringRedisTemplate redis, String namespace, ProjectionTrigger trigger, List<String> projectionCodes, long retryBackoffMillis) {
+        this(redis, namespace, trigger, projectionCodes, retryBackoffMillis, null, code -> null, null, 0, null);
     }
 
-    public RedisNotifyListener(StringRedisTemplate redis,
-                                String namespace,
-                                ProjectionTrigger trigger,
-                                List<String> projectionCodes,
-                                long retryBackoffMillis,
-                                ProjectionTaskStore taskStore,
-                                Function<String, ProjectionWorker> workerResolver,
-                                String claimOwner,
-                                int leaseSeconds,
-                                RebuildInflightProvider rebuildInflight) {
+    public RedisNotifyListener(StringRedisTemplate redis, String namespace, ProjectionTrigger trigger, List<String> projectionCodes, long retryBackoffMillis, ProjectionTaskStore taskStore, Function<String, ProjectionWorker> workerResolver, String claimOwner, int leaseSeconds, RebuildInflightProvider rebuildInflight) {
         if (redis == null) {
             throw new IllegalArgumentException("StringRedisTemplate 不能为空");
         }
@@ -88,13 +73,12 @@ public class RedisNotifyListener {
         }
         running.set(true);
         for (String code : projectionCodes) {
-            Thread t = new Thread(() -> loop(code),
-                    "cdc-notify-" + code);
+            Thread t = new Thread(() -> loop(code), "cdc-notify-" + code);
             t.setDaemon(true);
             t.start();
             threads.add(t);
         }
-        log.info( "CDC 投影 Redis 通知监听器启动, 投影数={}", projectionCodes.size());
+        log.info("CDC 投影 Redis 通知监听器启动, 投影数={}", projectionCodes.size());
     }
 
     public synchronized void stop() {
@@ -111,16 +95,15 @@ public class RedisNotifyListener {
         String notifyKey = keys.notifyKey(projectionCode);
         while (running.get() && !Thread.currentThread().isInterrupted()) {
             try {
-                String member = redis.opsForList().leftPop(notifyKey,
-                        BLOCK_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+                String member = redis.opsForList().leftPop(notifyKey, BLOCK_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
                 if (member != null) {
                     consumeMember(projectionCode, member);
                 }
             } catch (QueryTimeoutException e) {
-                // BLPOP 超时是正常事件，继续下一轮
-            } catch (RuntimeException e) {
-                log.warn( "Redis 通知监听异常将重试, projectionCode={}, 异常={}",
-                        projectionCode, e.getMessage());
+            } catch (
+            // BLPOP 超时是正常事件，继续下一轮
+            RuntimeException e) {
+                log.warn("Redis 通知监听异常将重试, projectionCode={}, 异常={}", projectionCode, e.getMessage());
                 if (!sleepBeforeRetry()) {
                     return;
                 }
@@ -135,12 +118,10 @@ public class RedisNotifyListener {
             return;
         }
         if (RedisProjectionTaskStore.parseMember(member) == null) {
-            log.warn( "丢弃格式非法的 Redis 投影通知, projectionCode={}, member={}",
-                    projectionCode, member);
+            log.warn("丢弃格式非法的 Redis 投影通知, projectionCode={}, member={}", projectionCode, member);
             return;
         }
-        TaskClaim claim = taskStore.claimMember(projectionCode, member, claimOwner,
-                leaseSeconds, LocalDateTime.now(), rebuildInflight);
+        TaskClaim claim = taskStore.claimMember(projectionCode, member, claimOwner, leaseSeconds, LocalDateTime.now(), rebuildInflight);
         ProjectionTask task = claim == null ? null : claim.task().orElse(null);
         if (task == null) {
             return;
@@ -148,10 +129,7 @@ public class RedisNotifyListener {
         try {
             worker.processClaim(claim);
         } catch (RuntimeException e) {
-            log.error("Redis 投影通知协作消费异常, projectionCode={}, taskId={}",
-                              projectionCode,
-                              task.getId(),
-                              e);
+            log.error("Redis 投影通知协作消费异常, projectionCode={}, taskId={}", projectionCode, task.getId(), e);
         }
     }
 

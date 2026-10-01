@@ -16,8 +16,6 @@ import pi.bullet.cdc.projection.mapping.ir.WatermarkPolicy;
 import pi.bullet.cdc.projection.mapping.ir.WritePolicy;
 import pi.bullet.cdc.projection.mapping.transform.FieldMapping;
 import pi.bullet.cdc.projection.mapping.transform.TransformConfig;
-import lombok.Getter;
-
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -61,21 +59,13 @@ import java.util.function.Consumer;
  * @author bullet
  */
 public final class ProjectionDefinition {
-
-    @Getter
     private final String projectionCode;
     private final ProjectionGraph graph;
     /**
-     * -- GETTER --
-     *  目标读表中不参与投影写入的列（如读表自增主键）。
-     *
-     * @return 排除列清单，不可变
      */
-    @Getter
     private final List<String> excludeTargetColumns;
 
-    private ProjectionDefinition(String projectionCode, ProjectionGraph graph,
-                                 List<String> excludeTargetColumns) {
+    private ProjectionDefinition(String projectionCode, ProjectionGraph graph, List<String> excludeTargetColumns) {
         this.projectionCode = projectionCode;
         this.graph = graph;
         this.excludeTargetColumns = excludeTargetColumns;
@@ -101,12 +91,10 @@ public final class ProjectionDefinition {
     }
 
     // ─── 根构建器 ───
-
     /**
      * 投影图级构建器：声明驱动、水位、schema 策略、运行策略、目标树与依赖。
      */
     public static final class Builder {
-
         private final String projectionCode;
         private String driver = "CDC";
         /**
@@ -123,7 +111,9 @@ public final class ProjectionDefinition {
             this.projectionCode = projectionCode;
         }
 
-        /** 变更驱动标识，默认 CDC。 */
+        /**
+         * 变更驱动标识，默认 CDC。
+         */
         public Builder driver(String driver) {
             this.driver = driver;
             return this;
@@ -137,8 +127,7 @@ public final class ProjectionDefinition {
          * 不做水位锁读与 CAS 比较，也不写水位列，目标读表无需建这三个列。</p>
          */
         public Builder watermark() {
-            this.watermark = new WatermarkPolicy(
-                    "applied_owner_version", "applied_revision", "applied_writer_epoch");
+            this.watermark = new WatermarkPolicy("applied_owner_version", "applied_revision", "applied_writer_epoch");
             return this;
         }
 
@@ -157,19 +146,25 @@ public final class ProjectionDefinition {
             return this;
         }
 
-        /** 启动期 schema 校验策略。 */
+        /**
+         * 启动期 schema 校验策略。
+         */
         public Builder schema(DiffMode diffMode, boolean fingerprintEnabled, boolean refreshEndpointEnabled) {
             this.schemaPolicy = new SchemaPolicy(diffMode, fingerprintEnabled, refreshEndpointEnabled);
             return this;
         }
 
-        /** 运行时策略：是否启用增量、是否启用重建。 */
+        /**
+         * 运行时策略：是否启用增量、是否启用重建。
+         */
         public Builder runtime(boolean enableIncremental, boolean enableRebuild) {
             this.runtimePolicy = new RuntimePolicy(enableIncremental, enableRebuild);
             return this;
         }
 
-        /** 声明不参与投影写入的目标读表列。 */
+        /**
+         * 声明不参与投影写入的目标读表列。
+         */
         public Builder excludeTargetColumns(String... columns) {
             for (String column : columns) {
                 excludeTargetColumns.add(column);
@@ -177,7 +172,9 @@ public final class ProjectionDefinition {
             return this;
         }
 
-        /** 声明一个独立目标读表；目标内部仍可通过 child 递归声明子目标。 */
+        /**
+         * 声明一个独立目标读表；目标内部仍可通过 child 递归声明子目标。
+         */
         public Builder target(String schema, String table, Consumer<TargetBuilder> customizer) {
             TargetBuilder targetBuilder = new TargetBuilder(schema, table);
             customizer.accept(targetBuilder);
@@ -202,78 +199,81 @@ public final class ProjectionDefinition {
             if (rootTarget == null) {
                 errors.add("至少需要声明一个目标表: target(schema, table, ...)");
             }
-            TargetNode root = rootTarget == null ? null : rootTarget.validateAndBuild(errors, true,
-                    List.copyOf(excludeTargetColumns));
-
+            TargetNode root = rootTarget == null ? null : rootTarget.validateAndBuild(errors, true, List.copyOf(excludeTargetColumns));
             if (!errors.isEmpty()) {
-                throw new IllegalStateException("投影配置校验失败 [" + projectionCode + "]:\n  - "
-                        + String.join("\n  - ", errors));
+                throw new IllegalStateException("投影配置校验失败 [" + projectionCode + "]:\n  - " + String.join("\n  - ", errors));
             }
-
-            ProjectionGraph graph = new ProjectionGraph(
-                    projectionCode, driver, watermark, schemaPolicy,
-                    root, runtimePolicy);
-
+            ProjectionGraph graph = new ProjectionGraph(projectionCode, driver, watermark, schemaPolicy, root, runtimePolicy);
             List<String> irErrors = IrValidator.validate(graph);
             if (!irErrors.isEmpty()) {
-                throw new IllegalStateException("投影配置 IR 校验失败 [" + projectionCode + "]:\n  - "
-                        + String.join("\n  - ", irErrors));
+                throw new IllegalStateException("投影配置 IR 校验失败 [" + projectionCode + "]:\n  - " + String.join("\n  - ", irErrors));
             }
             return new ProjectionDefinition(projectionCode, graph, List.copyOf(excludeTargetColumns));
         }
-
     }
 
     // ─── 目标节点构建器 ───
-
     /**
      * 目标表构建器：声明目标读表结构、源绑定、列规则与子目标。
      */
     public static final class TargetBuilder {
-
         private final TargetSpec spec;
 
         private TargetBuilder(String schema, String table) {
             this.spec = new TargetSpec(schema, table);
         }
 
-        /** 目标读表主键列，缺省取 uniqueKeyColumns 首列。 */
+        /**
+         * 目标读表主键列，缺省取 uniqueKeyColumns 首列。
+         */
         public TargetBuilder primaryKey(String primaryKey) {
             spec.primaryKey = primaryKey;
             return this;
         }
 
-        /** 目标读表唯一键列（CAS 定位行）。 */
+        /**
+         * 目标读表唯一键列（CAS 定位行）。
+         */
         public TargetBuilder uniqueKeyColumns(String... columns) {
             spec.uniqueKeyColumns = List.of(columns);
             return this;
         }
 
-        /** 子目标关联父目标的外键列；根目标不声明。 */
+        /**
+         * 子目标关联父目标的外键列；根目标不声明。
+         */
         public TargetBuilder foreignKeyColumn(String foreignKeyColumn) {
             spec.foreignKeyColumn = foreignKeyColumn;
             return this;
         }
 
-        /** 租户列，默认 tenant_id。 */
+        /**
+         * 租户列，默认 tenant_id。
+         */
         public TargetBuilder tenantColumn(String tenantColumn) {
             spec.tenantColumn = tenantColumn;
             return this;
         }
 
-        /** 源表版本列（版本复核用）。 */
+        /**
+         * 源表版本列（版本复核用）。
+         */
         public TargetBuilder versionColumn(String versionColumn) {
             spec.versionColumn = versionColumn;
             return this;
         }
 
-        /** 多源同名列合并策略，默认 PRIMARY_WINS。 */
+        /**
+         * 多源同名列合并策略，默认 PRIMARY_WINS。
+         */
         public TargetBuilder mergePolicy(MergePolicy mergePolicy) {
             spec.mergePolicy = mergePolicy;
             return this;
         }
 
-        /** 增量事件处理策略，默认 UPSERT_ROW。 */
+        /**
+         * 增量事件处理策略，默认 UPSERT_ROW。
+         */
         public TargetBuilder incrementalPolicy(IncrementalPolicy incrementalPolicy) {
             spec.incrementalPolicy = incrementalPolicy;
             return this;
@@ -287,7 +287,9 @@ public final class ProjectionDefinition {
             return addBinding(SourceRole.SUPPORT, schema, table, customizer);
         }
 
-        /** 声明一列的生成规则。 */
+        /**
+         * 声明一列的生成规则。
+         */
         public TargetBuilder column(String targetColumn, Consumer<ColumnBuilder> customizer) {
             ColumnBuilder columnBuilder = new ColumnBuilder(targetColumn);
             customizer.accept(columnBuilder);
@@ -302,8 +304,7 @@ public final class ProjectionDefinition {
             return this;
         }
 
-        private TargetBuilder addBinding(SourceRole role, String schema, String table,
-                                         Consumer<SourceBindingBuilder> customizer) {
+        private TargetBuilder addBinding(SourceRole role, String schema, String table, Consumer<SourceBindingBuilder> customizer) {
             SourceBindingBuilder bindingBuilder = new SourceBindingBuilder(role, schema, table);
             customizer.accept(bindingBuilder);
             spec.bindings.add(bindingBuilder.spec);
@@ -312,12 +313,10 @@ public final class ProjectionDefinition {
     }
 
     // ─── 源绑定构建器 ───
-
     /**
      * 源绑定构建器：声明一张源表以什么角色参与当前目标表。
      */
     public static final class SourceBindingBuilder {
-
         private final BindingSpec spec;
 
         private SourceBindingBuilder(SourceRole role, String schema, String table) {
@@ -375,77 +374,93 @@ public final class ProjectionDefinition {
             return this;
         }
 
-        /** 多覆盖源合并优先级（数值小者先合并）。 */
+        /**
+         * 多覆盖源合并优先级（数值小者先合并）。
+         */
         public SourceBindingBuilder priority(int priority) {
             spec.priority = priority;
             spec.prioritySet = true;
             return this;
         }
 
-        /** 合并时排除的源列。 */
+        /**
+         * 合并时排除的源列。
+         */
         public SourceBindingBuilder excludeColumns(String... columns) {
             spec.excludeColumns = List.of(columns);
             return this;
         }
-
-
     }
 
     // ─── 列规则构建器 ───
-
     /**
      * 列规则构建器：声明一列从哪个源列、经什么转换链生成，以及空值/写入策略。
      */
     public static final class ColumnBuilder {
-
         private final ColumnSpec spec;
 
         private ColumnBuilder(String targetColumn) {
             this.spec = new ColumnSpec(targetColumn);
         }
 
-        /** 源列名；缺省为与目标列同名直通。 */
+        /**
+         * 源列名；缺省为与目标列同名直通。
+         */
         public ColumnBuilder from(String sourceColumn) {
             spec.sourceColumn = sourceColumn;
             return this;
         }
 
-        /** 显式指定取值来源的源绑定表名（全名或裸名）；缺省取主源。 */
+        /**
+         * 显式指定取值来源的源绑定表名（全名或裸名）；缺省取主源。
+         */
         public ColumnBuilder binding(String sourceTable) {
             spec.sourceBinding = sourceTable;
             return this;
         }
 
-        /** 空值策略，默认 KEEP。 */
+        /**
+         * 空值策略，默认 KEEP。
+         */
         public ColumnBuilder nullPolicy(NullPolicy nullPolicy) {
             spec.nullPolicy = nullPolicy;
             return this;
         }
 
-        /** 写入策略，默认 WRITE。 */
+        /**
+         * 写入策略，默认 WRITE。
+         */
         public ColumnBuilder writePolicy(WritePolicy writePolicy) {
             spec.writePolicy = writePolicy;
             return this;
         }
 
-        /** 只读列（不参与写入）的快捷声明。 */
+        /**
+         * 只读列（不参与写入）的快捷声明。
+         */
         public ColumnBuilder readOnly() {
             spec.writePolicy = WritePolicy.READ_ONLY;
             return this;
         }
 
-        /** 多规则冲突时的优先级。 */
+        /**
+         * 多规则冲突时的优先级。
+         */
         public ColumnBuilder precedence(int precedence) {
             spec.precedence = precedence;
             return this;
         }
 
-        /** 枚举映射转换。 */
+        /**
+         * 枚举映射转换。
+         */
         public ColumnBuilder enumTransform(Map<String, String> mapping) {
             return enumTransform(mapping, null);
         }
 
-        /** 枚举映射转换（含默认值）。 */
+        /**
+         * 枚举映射转换（含默认值）。
+         */
         public ColumnBuilder enumTransform(Map<String, String> mapping, String defaultValue) {
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("mapping", mapping);
@@ -455,21 +470,27 @@ public final class ProjectionDefinition {
             return transform("enum", params);
         }
 
-        /** 空值兜底转换。 */
+        /**
+         * 空值兜底转换。
+         */
         public ColumnBuilder coalesce(String... sources) {
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("sources", List.of(sources));
             return transform("coalesce", params);
         }
 
-        /** SpEL 表达式转换。 */
+        /**
+         * SpEL 表达式转换。
+         */
         public ColumnBuilder spel(String expression) {
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("expression", expression);
             return transform("spel", params);
         }
 
-        /** SQL 聚合转换。 */
+        /**
+         * SQL 聚合转换。
+         */
         public ColumnBuilder aggregate(String function, String sourceQueryTable, String foreignKeyColumn) {
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("function", function);
@@ -478,7 +499,9 @@ public final class ProjectionDefinition {
             return transform("aggregate", params);
         }
 
-        /** 自定义类型转换（原样透传参数）。 */
+        /**
+         * 自定义类型转换（原样透传参数）。
+         */
         public ColumnBuilder transform(String type, Map<String, Object> params) {
             spec.transformChain.add(new FieldMapping.TransformStep(new TransformConfig(type, params)));
             return this;
@@ -486,9 +509,7 @@ public final class ProjectionDefinition {
     }
 
     // ─── 内部规格与校验 ───
-
     private static final class TargetSpec {
-
         private final String schema;
         private final String table;
         private String primaryKey;
@@ -511,17 +532,14 @@ public final class ProjectionDefinition {
             return validateAndBuild(errors, isRoot, List.of());
         }
 
-        private TargetNode validateAndBuild(List<String> errors, boolean isRoot,
-                                            List<String> excludedTargetColumns) {
+        private TargetNode validateAndBuild(List<String> errors, boolean isRoot, List<String> excludedTargetColumns) {
             String path = "目标表 " + qualifiedName();
-
             if (table == null || table.isBlank()) {
                 errors.add(path + " 表名不能为空");
             }
             if (bindings.isEmpty()) {
                 errors.add(path + " 至少需要一个 BASE 源绑定");
             }
-
             if (primaryKey == null || primaryKey.isBlank()) {
                 primaryKey = uniqueKeyColumns.isEmpty() ? null : uniqueKeyColumns.get(0);
             }
@@ -531,14 +549,11 @@ public final class ProjectionDefinition {
             if (primaryKey == null || primaryKey.isBlank()) {
                 errors.add(path + " 缺少主键: 请声明 primaryKey 或 uniqueKeyColumns");
             }
-
             validateBindings(errors, path, isRoot);
             validateColumns(errors, path);
-
             if (!isRoot && (foreignKeyColumn == null || foreignKeyColumn.isBlank())) {
                 foreignKeyColumn = defaultForeignKey();
             }
-
             List<TargetNode> childNodes = new ArrayList<>();
             for (TargetSpec child : children) {
                 childNodes.add(child.validateAndBuild(errors, false, List.of()));
@@ -546,12 +561,7 @@ public final class ProjectionDefinition {
                     errors.add("目标表 " + child.qualifiedName() + " 缺少外键列 foreignKeyColumn");
                 }
             }
-
-            return new TargetNode(
-                    schema, table, primaryKey, uniqueKeyColumns,
-                    foreignKeyColumn, tenantColumn, versionColumn,
-                    buildBindings(), buildColumnRules(), isRoot ? excludedTargetColumns : List.of(), childNodes,
-                    mergePolicy, incrementalPolicy);
+            return new TargetNode(schema, table, primaryKey, uniqueKeyColumns, foreignKeyColumn, tenantColumn, versionColumn, buildBindings(), buildColumnRules(), isRoot ? excludedTargetColumns : List.of(), childNodes, mergePolicy, incrementalPolicy);
         }
 
         private String qualifiedName() {
@@ -592,8 +602,7 @@ public final class ProjectionDefinition {
                     errors.add(path + " 列规则重复: " + column.targetColumn);
                 }
                 if (column.sourceBinding != null && !matchesBinding(column.sourceBinding)) {
-                    errors.add(path + " 列 " + column.targetColumn
-                            + " 声明的源绑定不存在: " + column.sourceBinding);
+                    errors.add(path + " 列 " + column.targetColumn + " 声明的源绑定不存在: " + column.sourceBinding);
                 }
             }
         }
@@ -603,8 +612,7 @@ public final class ProjectionDefinition {
                 if (declared.equals(binding.table)) {
                     return true;
                 }
-                if (binding.schema != null && !binding.schema.isBlank()
-                        && declared.equals(binding.schema + "." + binding.table)) {
+                if (binding.schema != null && !binding.schema.isBlank() && declared.equals(binding.schema + "." + binding.table)) {
                     return true;
                 }
             }
@@ -613,8 +621,7 @@ public final class ProjectionDefinition {
 
         private String defaultForeignKey() {
             for (BindingSpec binding : bindings) {
-                if (binding.role == SourceRole.BASE
-                        && binding.joinColumn != null && !binding.joinColumn.isBlank()) {
+                if (binding.role == SourceRole.BASE && binding.joinColumn != null && !binding.joinColumn.isBlank()) {
                     return binding.joinColumn;
                 }
             }
@@ -625,18 +632,10 @@ public final class ProjectionDefinition {
             int supportSequence = 0;
             List<SourceBinding> result = new ArrayList<>(bindings.size());
             for (BindingSpec binding : bindings) {
-                int priority = binding.prioritySet
-                        ? binding.priority
-                        : (binding.role == SourceRole.SUPPORT ? ++supportSequence : 0);
+                int priority = binding.prioritySet ? binding.priority : (binding.role == SourceRole.SUPPORT ? ++supportSequence : 0);
                 // 未声明租户列时继承所在目标节点的租户列名；"" 表示显式声明无租户列
-                String tenantColumn = binding.tenantColumn != null
-                        ? binding.tenantColumn
-                        : this.tenantColumn;
-                result.add(new SourceBinding(
-                        SourceBinding.stableId(binding.schema, binding.table, binding.role, binding.joinColumn),
-                        binding.schema, binding.table, binding.role,
-                        binding.joinColumn, binding.parentJoinColumn, tenantColumn,
-                        priority, binding.excludeColumns));
+                String tenantColumn = binding.tenantColumn != null ? binding.tenantColumn : this.tenantColumn;
+                result.add(new SourceBinding(SourceBinding.stableId(binding.schema, binding.table, binding.role, binding.joinColumn), binding.schema, binding.table, binding.role, binding.joinColumn, binding.parentJoinColumn, tenantColumn, priority, binding.excludeColumns));
             }
             return result;
         }
@@ -645,22 +644,21 @@ public final class ProjectionDefinition {
             List<ColumnRule> rules = new ArrayList<>(columns.size());
             for (ColumnSpec column : columns) {
                 String sourceColumn = column.sourceColumn != null ? column.sourceColumn : column.targetColumn;
-                rules.add(new ColumnRule(
-                        column.targetColumn, sourceColumn, column.sourceBinding,
-                        column.transformChain, column.nullPolicy, column.precedence, column.writePolicy));
+                rules.add(new ColumnRule(column.targetColumn, sourceColumn, column.sourceBinding, column.transformChain, column.nullPolicy, column.precedence, column.writePolicy));
             }
             return rules;
         }
     }
 
     private static final class BindingSpec {
-
         private final SourceRole role;
         private final String schema;
         private final String table;
         private String joinColumn;
         private String parentJoinColumn;
-        /** null = 未声明（继承父目标节点），"" = 显式声明无租户列，其它 = 本源表租户列名 */
+        /**
+         * null = 未声明（继承父目标节点），"" = 显式声明无租户列，其它 = 本源表租户列名
+         */
         private String tenantColumn;
         private int priority;
         private boolean prioritySet;
@@ -674,7 +672,6 @@ public final class ProjectionDefinition {
     }
 
     private static final class ColumnSpec {
-
         private final String targetColumn;
         private String sourceColumn;
         private String sourceBinding;
@@ -686,5 +683,18 @@ public final class ProjectionDefinition {
         private ColumnSpec(String targetColumn) {
             this.targetColumn = targetColumn;
         }
+    }
+
+    public String getProjectionCode() {
+        return this.projectionCode;
+    }
+
+    /**
+     *  目标读表中不参与投影写入的列（如读表自增主键）。
+     *
+     * @return 排除列清单，不可变
+     */
+    public List<String> getExcludeTargetColumns() {
+        return this.excludeTargetColumns;
     }
 }

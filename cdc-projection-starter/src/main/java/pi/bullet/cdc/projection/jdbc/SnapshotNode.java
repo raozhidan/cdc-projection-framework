@@ -1,8 +1,6 @@
 package pi.bullet.cdc.projection.jdbc;
 
 import pi.bullet.cdc.projection.mapping.ir.TargetNode;
-import lombok.Getter;
-
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,9 +14,7 @@ import java.util.Map;
  *
  * @author bullet
  */
-@Getter
 public class SnapshotNode {
-
     /**
      * 增量单行 delta 标记（框架内部键，不进入 SQL）。
      *
@@ -26,14 +22,12 @@ public class SnapshotNode {
      * 禁止进入三路合并——三路合并按"旧有新无 → DELETE"语义会误删兄弟行。</p>
      */
     public static final String DELTA_MARKER = "__delta__";
-
     /**
      * 增量删除标记（框架内部键，不进入 SQL）。
      *
      * <p>携带本标记的行按唯一键删除目标读表对应行，标记行本身不是真实数据。</p>
      */
     public static final String DELETE_MARKER = "__delete__";
-
     /**
      * SUPPORT 补列标记（框架内部键，不进入 SQL）。
      *
@@ -43,7 +37,6 @@ public class SnapshotNode {
      * 走「只 UPDATE 不 INSERT」路径。</p>
      */
     public static final String SUPPORT_PATCH_MARKER = "__support_patch__";
-
     /**
      * SUPPORT 补列定位器（框架内部键，不进入 SQL）。
      *
@@ -56,21 +49,38 @@ public class SnapshotNode {
      * 定位列本身不进入 SET。无此标记时退化为兼容的 {@code tenant + 聚合键} 定位。</p>
      */
     public static final String SUPPORT_PATCH_LOCATOR = "__support_patch_locator__";
-
-    /** 本节点数据（含扩展源合并后的列）。 */
+    /**
+     * 本节点数据（含扩展源合并后的列）。
+     */
     private final Map<String, Object> data;
-
-    /** 子目标快照，key=IR 目标节点定义，value=该目标表的所有行快照。 */
+    /**
+     * 子目标快照，key=IR 目标节点定义，value=该目标表的所有行快照。
+     */
     private final Map<TargetNode, List<SnapshotNode>> children;
 
-    public SnapshotNode(Map<String, Object> data,
-                        Map<TargetNode, List<SnapshotNode>> children) {
+    public SnapshotNode(Map<String, Object> data, Map<TargetNode, List<SnapshotNode>> children) {
         this.data = data != null ? data : Collections.emptyMap();
         this.children = children != null ? children : Collections.emptyMap();
     }
 
-    /** 获取指定子目标的行快照列表。 */
+    /**
+     * 获取指定子目标的行快照列表。
+     */
     public List<SnapshotNode> getChildrenOf(TargetNode childTarget) {
         return children.getOrDefault(childTarget, Collections.emptyList());
+    }
+
+    /**
+     * 本节点数据（含扩展源合并后的列）。
+     */
+    public Map<String, Object> getData() {
+        return this.data;
+    }
+
+    /**
+     * 子目标快照，key=IR 目标节点定义，value=该目标表的所有行快照。
+     */
+    public Map<TargetNode, List<SnapshotNode>> getChildren() {
+        return this.children;
     }
 }

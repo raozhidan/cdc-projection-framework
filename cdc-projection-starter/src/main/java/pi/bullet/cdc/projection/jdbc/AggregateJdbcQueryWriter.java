@@ -1,5 +1,8 @@
 package pi.bullet.cdc.projection.jdbc;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pi.bullet.cdc.projection.mapping.ir.ColumnRule;
 import pi.bullet.cdc.projection.mapping.ir.TargetNode;
 import pi.bullet.cdc.projection.mapping.ir.WatermarkPolicy;
@@ -9,12 +12,10 @@ import pi.bullet.cdc.projection.mapping.schema.TableSchema;
 import pi.bullet.cdc.projection.model.ProjectionWriteResult;
 import pi.bullet.cdc.projection.spi.ProjectionBound;
 import pi.bullet.cdc.projection.spi.QueryWriter;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -28,29 +29,24 @@ import java.util.Set;
  *
  * @author bullet
  */
-@Slf4j
 public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, ProjectionBound {
-
-    /** DSL 未声明时的默认水位三元组列名，仅用于快照列过滤（isWatermarkColumn）。 */
-    private static final WatermarkPolicy DEFAULT_WATERMARK = new WatermarkPolicy(
-            "applied_owner_version", "applied_revision", "applied_writer_epoch");
-
+    private static final Logger log = LoggerFactory.getLogger(AggregateJdbcQueryWriter.class);
+    /**
+     * DSL 未声明时的默认水位三元组列名，仅用于快照列过滤（isWatermarkColumn）。
+     */
+    private static final WatermarkPolicy DEFAULT_WATERMARK = new WatermarkPolicy("applied_owner_version", "applied_revision", "applied_writer_epoch");
     private final JdbcProjectionPlan plan;
     private final JdbcTemplate queryJdbcTemplate;
     private final TransactionTemplate queryTransactionTemplate;
-
     /**
      * 快照指纹缓存：用于跳过无变化的子表三路合并。
      *
      * <p>key = tenantId:aggregateId:childTable, value = 上次快照的指纹。
      * 使用 ThreadLocal 保证线程安全，每次事务结束后清理。</p>
      */
-    private final ThreadLocal<Map<String, String>> snapshotFingerprintCache =
-            ThreadLocal.withInitial(java.util.HashMap::new);
+    private final ThreadLocal<Map<String, String>> snapshotFingerprintCache = ThreadLocal.withInitial(java.util.HashMap::new);
 
-    public AggregateJdbcQueryWriter(JdbcProjectionPlan plan,
-                                     JdbcTemplate queryJdbcTemplate,
-                                     TransactionTemplate queryTransactionTemplate) {
+    public AggregateJdbcQueryWriter(JdbcProjectionPlan plan, JdbcTemplate queryJdbcTemplate, TransactionTemplate queryTransactionTemplate) {
         this.plan = plan;
         this.queryJdbcTemplate = queryJdbcTemplate;
         this.queryTransactionTemplate = queryTransactionTemplate;
@@ -62,53 +58,39 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
     }
 
     @Override
-    public ProjectionWriteResult write(Long tenantId, String aggregateId,
-                                        SnapshotNode snapshot,
-                                        Long candidateOwnerVersion,
-                                        Long candidateRevision,
-                                        Integer candidateWriterEpoch) {
+    public ProjectionWriteResult write(Long tenantId, String aggregateId, SnapshotNode snapshot, Long candidateOwnerVersion, Long candidateRevision, Integer candidateWriterEpoch) {
         if (snapshot == null) {
             return ProjectionWriteResult.technicalFailure("SNAPSHOT_NULL");
         }
         int epoch = candidateWriterEpoch == null ? 0 : candidateWriterEpoch;
         long revision = candidateRevision == null ? 0L : candidateRevision;
-
         try {
             return queryTransactionTemplate.execute(status -> {
                 boolean hasHeaderData = snapshot.getData() != null && !snapshot.getData().isEmpty();
-
                 // 检查是否携带行级 delta 标记：
                 // __delete__ = 单行删除；__delta__ = 单行 INSERT/UPDATE upsert。
                 // 两者都必须走单行增量路径——三路合并按"旧有新无 → DELETE"语义
                 // 会把快照未包含的兄弟行全部误删
                 boolean hasLineDelta = hasLineDelta(snapshot);
-
                 if (!hasHeaderData) {
                     // 纯子表增量（无头表数据）：只处理子表 delta + 推进水位
-                    return writeIncremental(snapshot, tenantId, aggregateId,
-                            candidateOwnerVersion, revision, epoch);
+                    return writeIncremental(snapshot, tenantId, aggregateId, candidateOwnerVersion, revision, epoch);
                 }
-
                 if (hasLineDelta) {
                     // 含行级 delta 标记：子表单行 upsert/delete + 头表全量写入 + 汇总重算
-                    return writeMixedIncremental(snapshot, tenantId, aggregateId,
-                            candidateOwnerVersion, revision, epoch);
+                    return writeMixedIncremental(snapshot, tenantId, aggregateId, candidateOwnerVersion, revision, epoch);
                 }
-
                 // 全量模式（含头表数据 + 完整子表快照）：
                 // 先子表三路合并（自动处理 INSERT/UPDATE/无变化），后头表全量写入，
                 // 最后重算头表汇总字段（加载期聚合值在子表写入前计算，必然滞后一轮）
                 // SUPPORT 补列标记：Loader 侧已剔除冲突列，只允许对已存在的读表行做
                 // 列级 UPDATE（行不存在忽略），禁止 UPSERT 建行——行创建/删除只由 BASE 驱动。
                 boolean supportPatch = snapshot.getData().containsKey(SnapshotNode.SUPPORT_PATCH_MARKER);
-                ProjectionWriteResult childResult = writeChildNodes(
-                        plan.root(), snapshot, tenantId, aggregateId);
+                ProjectionWriteResult childResult = writeChildNodes(plan.root(), snapshot, tenantId, aggregateId);
                 if (!childResult.isApplied()) {
                     return childResult;
                 }
-
-                ProjectionWriteResult rootResult = writeRootNode(plan.root(), tenantId, aggregateId, snapshot.getData(),
-                        candidateOwnerVersion, revision, epoch, supportPatch);
+                ProjectionWriteResult rootResult = writeRootNode(plan.root(), tenantId, aggregateId, snapshot.getData(), candidateOwnerVersion, revision, epoch, supportPatch);
                 if (rootResult.isApplied()) {
                     // 幂等重放/旧水位拒绝时无需重算：首次应用时已重算过
                     recalculateHeaderAggregates(tenantId, aggregateId);
@@ -116,8 +98,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                 return rootResult;
             });
         } catch (DataAccessException e) {
-            log.warn( "聚合写入技术失败将重试, projectionCode={}, tenantId={}, aggregateId={}, 异常={}",
-                    plan.projectionCode(), tenantId, aggregateId, e.getMessage());
+            log.warn("聚合写入技术失败将重试, projectionCode={}, tenantId={}, aggregateId={}, 异常={}", plan.projectionCode(), tenantId, aggregateId, e.getMessage());
             return ProjectionWriteResult.technicalFailure("QUERY_WRITE_FAILED:" + e.getMessage());
         }
     }
@@ -138,8 +119,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             if (childSnapshots == null) continue;
             for (SnapshotNode cs : childSnapshots) {
                 Map<String, Object> d = cs.getData();
-                if (d != null && (d.containsKey(SnapshotNode.DELETE_MARKER)
-                        || d.containsKey(SnapshotNode.DELTA_MARKER))) {
+                if (d != null && (d.containsKey(SnapshotNode.DELETE_MARKER) || d.containsKey(SnapshotNode.DELTA_MARKER))) {
                     return true;
                 }
             }
@@ -152,10 +132,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * 头表用全量 writeRootNode（保证扩展表列同步写入宽表），
      * 最后重算头表汇总字段（顺序不能颠倒：加载期聚合值滞后，写入后必须以行读表现值重算覆盖）。
      */
-    private ProjectionWriteResult writeMixedIncremental(SnapshotNode snapshot,
-                                                          Long tenantId, String aggregateId,
-                                                          Long candidateOwnerVersion,
-                                                          long revision, int epoch) {
+    private ProjectionWriteResult writeMixedIncremental(SnapshotNode snapshot, Long tenantId, String aggregateId, Long candidateOwnerVersion, long revision, int epoch) {
         // 1. 处理行级 delta（单行 upsert/delete）。
         // 遍历快照实际携带的子节点（而非 rootTarget.children()），
         // 使任意深度的子表/孙表 delta 都能命中
@@ -163,15 +140,10 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             TargetNode childNode = entry.getKey();
             List<SnapshotNode> deltas = entry.getValue();
             if (deltas == null || deltas.isEmpty()) continue;
-
             for (SnapshotNode delta : deltas) {
                 Map<String, Object> deltaData = delta.getData();
                 if (deltaData == null || deltaData.isEmpty()) continue;
-
-                String fkValue = getValue(deltaData, childNode.foreignKeyColumn()) != null
-                        ? String.valueOf(getValue(deltaData, childNode.foreignKeyColumn()))
-                        : aggregateId;
-
+                String fkValue = getValue(deltaData, childNode.foreignKeyColumn()) != null ? String.valueOf(getValue(deltaData, childNode.foreignKeyColumn())) : aggregateId;
                 if (deltaData.containsKey(SnapshotNode.DELETE_MARKER)) {
                     upsertOrDeleteLine(childNode, tenantId, fkValue, deltaData, true, false);
                 } else {
@@ -180,15 +152,12 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                 }
             }
         }
-
         // 2. 全量写入头表（含扩展表列），走 CAS 水位保护。
         //    supportPatch 由快照是否含 SUPPORT 补列标记决定：含则只 UPDATE 补列（不 INSERT 建行），
         //    与单事件 SUPPORT 根补列语义一致——避免「SUPPORT 根补列 + 子行 delta」同序列时
         //    误把根补列当全量 UPSERT 写入（可能把缺省列刷成 NULL 或误建半空行）。
         boolean rootSupportPatch = snapshot.getData().containsKey(SnapshotNode.SUPPORT_PATCH_MARKER);
-        ProjectionWriteResult rootResult = writeRootNode(plan.root(), tenantId, aggregateId, snapshot.getData(),
-                candidateOwnerVersion, revision, epoch, rootSupportPatch);
-
+        ProjectionWriteResult rootResult = writeRootNode(plan.root(), tenantId, aggregateId, snapshot.getData(), candidateOwnerVersion, revision, epoch, rootSupportPatch);
         // 3. 重算头表汇总字段：行数据已落读表，以读表现值重算覆盖加载期滞后值。
         // 幂等重放/旧水位拒绝时无需重算：首次应用时已重算过
         if (rootResult.isApplied()) {
@@ -203,24 +172,16 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * <p>由 IncrementalAggregateJdbcLoader 的纯子表 delta 触发（root data 为空）。
      * 只推进水位，不写头表业务列。</p>
      */
-    private ProjectionWriteResult writeIncremental(SnapshotNode snapshot,
-                                                    Long tenantId, String aggregateId,
-                                                    Long candidateOwnerVersion,
-                                                    long revision, int epoch) {
+    private ProjectionWriteResult writeIncremental(SnapshotNode snapshot, Long tenantId, String aggregateId, Long candidateOwnerVersion, long revision, int epoch) {
         // 遍历快照实际携带的子节点（而非 rootTarget.children()），任意深度 delta 均可命中
         for (Map.Entry<TargetNode, List<SnapshotNode>> entry : snapshot.getChildren().entrySet()) {
             TargetNode childNode = entry.getKey();
             List<SnapshotNode> deltas = entry.getValue();
             if (deltas == null || deltas.isEmpty()) continue;
-
             for (SnapshotNode delta : deltas) {
                 Map<String, Object> deltaData = delta.getData();
                 if (deltaData == null || deltaData.isEmpty()) continue;
-
-                String fkValue = getValue(deltaData, childNode.foreignKeyColumn()) != null
-                        ? String.valueOf(getValue(deltaData, childNode.foreignKeyColumn()))
-                        : aggregateId;
-
+                String fkValue = getValue(deltaData, childNode.foreignKeyColumn()) != null ? String.valueOf(getValue(deltaData, childNode.foreignKeyColumn())) : aggregateId;
                 if (deltaData.containsKey(SnapshotNode.DELETE_MARKER)) {
                     // DELETE：按唯一键删除该行
                     upsertOrDeleteLine(childNode, tenantId, fkValue, deltaData, true, false);
@@ -231,14 +192,10 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                 }
             }
         }
-
         // CAS 更新头表水位（头表数据可能不变，但水位要推进）。
         // 水位强校验未启用（watermark 为 null）时跳过水位推进，直接视为已应用；
         // 幂等重放/旧水位拒绝时不重算汇总：首次应用时已按读表现值重算过
-        ProjectionWriteResult watermarkResult = watermarkEnabled()
-                ? advanceWatermark(tenantId, aggregateId, candidateOwnerVersion, revision, epoch)
-                : ProjectionWriteResult.applied();
-
+        ProjectionWriteResult watermarkResult = watermarkEnabled() ? advanceWatermark(tenantId, aggregateId, candidateOwnerVersion, revision, epoch) : ProjectionWriteResult.applied();
         // 重算头表汇总字段（如果有 aggregate-fields 配置）：行数据已落读表，
         // 以读表现值重算覆盖加载期滞后值
         if (watermarkResult.isApplied()) {
@@ -250,9 +207,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
     /**
      * 单行 upsert 或 delete。
      */
-    private void upsertOrDeleteLine(TargetNode childNode, Long tenantId,
-                                     String fkValue, Map<String, Object> data,
-                                     boolean isDelete, boolean updateOnly) {
+    private void upsertOrDeleteLine(TargetNode childNode, Long tenantId, String fkValue, Map<String, Object> data, boolean isDelete, boolean updateOnly) {
         if (isDelete) {
             // 按唯一键删除；tenantId<=0（无租户）时省略租户谓词，仅按外键 + 唯一键定位
             boolean withTenant = tenantScoped(tenantId, childNode.tenantColumn());
@@ -275,8 +230,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                 args.add(getValue(data, uk));
             }
             queryJdbcTemplate.update(sql.toString(), args.toArray());
-            log.info( "增量删除行, table={}, tenantId={}, fkValue={}",
-                    childNode.qualifiedName(), tenantId, fkValue);
+            log.info("增量删除行, table={}, tenantId={}, fkValue={}", childNode.qualifiedName(), tenantId, fkValue);
         } else if (updateOnly) {
             // SUPPORT 补列：只 UPDATE 已存在的子行，不 INSERT 建行（子行由 BASE 事件建）。
             // 子行不存在 → 影响行数 0 → 忽略，不报错、不重投。
@@ -287,15 +241,11 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             if (childTargetSchema != null) {
                 writeCols = collectTargetDrivenColumns(childTargetSchema, lowerIndex, childNode);
             } else {
-                writeCols = collectSourceDrivenColumns(data,
-                        childNode.tenantColumn(), childNode.foreignKeyColumn(),
-                        childNode.uniqueKeyColumns());
+                writeCols = collectSourceDrivenColumns(data, childNode.tenantColumn(), childNode.foreignKeyColumn(), childNode.uniqueKeyColumns());
             }
             List<String> updateCols = new ArrayList<>(writeCols.size());
             for (String col : writeCols) {
-                boolean locator = col.equalsIgnoreCase(childNode.tenantColumn())
-                        || col.equalsIgnoreCase(childNode.foreignKeyColumn())
-                        || childNode.uniqueKeyColumns().stream().anyMatch(uk -> uk.equalsIgnoreCase(col));
+                boolean locator = col.equalsIgnoreCase(childNode.tenantColumn()) || col.equalsIgnoreCase(childNode.foreignKeyColumn()) || childNode.uniqueKeyColumns().stream().anyMatch(uk -> uk.equalsIgnoreCase(col));
                 if (locator || isUpdateExcluded(childTargetSchema, col)) {
                     continue;
                 }
@@ -341,23 +291,18 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                 args.add(getFromIndex(lowerIndex, uk));
             }
             int n = queryJdbcTemplate.update(sql.toString(), args.toArray());
-            log.info( "SUPPORT 补列子行已应用, table={}, tenantId={}, fkValue={}, 按定位列={}, 更新行数={}, 补列数={}",
-                    childNode.qualifiedName(), tenantId, fkValue, locator != null, n, updateCols.size());
+            log.info("SUPPORT 补列子行已应用, table={}, tenantId={}, fkValue={}, 按定位列={}, 更新行数={}, 补列数={}", childNode.qualifiedName(), tenantId, fkValue, locator != null, n, updateCols.size());
         } else {
             // INSERT 新行或按目标表唯一键原子更新，避免 DELETE + INSERT 的并发唯一键竞态。
             JdbcNodePlan childPlan = plan.childPlan(childNode);
             TableSchema childTargetSchema = childPlan == null ? null : childPlan.targetSchema();
-
             Map<String, Object> lowerIndex = toLowerIndex(data);
             List<String> writeCols;
             if (childTargetSchema != null) {
                 writeCols = collectTargetDrivenColumns(childTargetSchema, lowerIndex, childNode);
             } else {
-                writeCols = collectSourceDrivenColumns(data,
-                        childNode.tenantColumn(), childNode.foreignKeyColumn(),
-                        childNode.uniqueKeyColumns());
+                writeCols = collectSourceDrivenColumns(data, childNode.tenantColumn(), childNode.foreignKeyColumn(), childNode.uniqueKeyColumns());
             }
-
             String insertSql = buildNodeUpsertSql(childNode, writeCols, childTargetSchema);
             List<Object> args = new ArrayList<>();
             for (String col : writeCols) {
@@ -370,19 +315,15 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                 }
             }
             queryJdbcTemplate.update(insertSql, args.toArray());
-            log.info( "增量 upsert 行, table={}, tenantId={}, fkValue={}, cols={}",
-                    childNode.qualifiedName(), tenantId, fkValue, writeCols.size());
+            log.info("增量 upsert 行, table={}, tenantId={}, fkValue={}, cols={}", childNode.qualifiedName(), tenantId, fkValue, writeCols.size());
         }
     }
 
-    private String buildNodeUpsertSql(TargetNode node, List<String> writeCols,
-                                      TableSchema targetSchema) {
+    private String buildNodeUpsertSql(TargetNode node, List<String> writeCols, TableSchema targetSchema) {
         StringBuilder sql = new StringBuilder(buildNodeInsertSql(node, writeCols));
         List<String> updates = new ArrayList<>();
         for (String col : writeCols) {
-            boolean locator = col.equalsIgnoreCase(node.tenantColumn())
-                    || col.equalsIgnoreCase(node.foreignKeyColumn())
-                    || node.uniqueKeyColumns().stream().anyMatch(uk -> uk.equalsIgnoreCase(col));
+            boolean locator = col.equalsIgnoreCase(node.tenantColumn()) || col.equalsIgnoreCase(node.foreignKeyColumn()) || node.uniqueKeyColumns().stream().anyMatch(uk -> uk.equalsIgnoreCase(col));
             if (!locator && !isUpdateExcluded(targetSchema, col)) {
                 updates.add(col + " = VALUES(" + col + ")");
             }
@@ -402,22 +343,17 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
     private void recalculateHeaderAggregates(Long tenantId, String aggregateId) {
         TargetNode rootTarget = plan.root().target();
         if (rootTarget.columnRules() == null) return;
-
         // 按来源表分组聚合字段
         Map<String, List<AggregateFieldDef>> aggregatesBySource = new LinkedHashMap<>();
-
         for (ColumnRule rule : rootTarget.columnRules()) {
             if (rule.transformChain() == null || rule.transformChain().isEmpty()) continue;
             for (FieldMapping.TransformStep step : rule.transformChain()) {
                 if (!"aggregate".equals(step.config().type())) continue;
-
                 String function = step.config().getString("function");
                 String sourceQueryTable = step.config().getString("source-query-table");
                 String fkColumn = step.config().getString("source-foreign-key-column");
                 String tenantCol = step.config().getString("source-tenant-column", "tenant_id");
-
                 if (function == null || sourceQueryTable == null || fkColumn == null) continue;
-
                 // 聚合函数片段与标识符直接内插进 SQL 文本，必须先过白名单校验防注入
                 try {
                     SqlIdentifiers.requireSafeAggregateFunction(function);
@@ -425,29 +361,21 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                     SqlIdentifiers.requireSafe(tenantCol);
                     SqlIdentifiers.requireSafe(fkColumn);
                 } catch (IllegalArgumentException e) {
-                    log.warn( "汇总字段配置不安全已跳过, field={}, reason={}",
-                            rule.targetColumn(), e.getMessage());
+                    log.warn("汇总字段配置不安全已跳过, field={}, reason={}", rule.targetColumn(), e.getMessage());
                     continue;
                 }
-
                 String sourceKey = sourceQueryTable + ":" + tenantCol + ":" + fkColumn;
-                aggregatesBySource.computeIfAbsent(sourceKey, k -> new ArrayList<>())
-                        .add(new AggregateFieldDef(rule.targetColumn(), function,
-                                sourceQueryTable, fkColumn, tenantCol));
+                aggregatesBySource.computeIfAbsent(sourceKey, k -> new ArrayList<>()).add(new AggregateFieldDef(rule.targetColumn(), function, sourceQueryTable, fkColumn, tenantCol));
             }
         }
-
         if (aggregatesBySource.isEmpty()) {
             return;
         }
-
         // 批量聚合：每个来源表一次 SELECT + 一次 UPDATE
         for (Map.Entry<String, List<AggregateFieldDef>> entry : aggregatesBySource.entrySet()) {
             List<AggregateFieldDef> fields = entry.getValue();
             if (fields.isEmpty()) continue;
-
             AggregateFieldDef first = fields.get(0);
-
             try {
                 // 构建批量 SELECT：SELECT COALESCE(COUNT(*), 0) as f1, COALESCE(SUM(amount), 0) as f2, ...
                 StringBuilder selectSql = new StringBuilder("SELECT ");
@@ -465,28 +393,23 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                     selectSql.append(first.tenantColumn).append(" = ? AND ");
                 }
                 selectSql.append(first.fkColumn).append(" = ?");
-
                 // 批量查询聚合值
                 List<Object> selectArgs = new ArrayList<>(2);
                 if (withTenant) {
                     selectArgs.add(tenantId);
                 }
                 selectArgs.add(aggregateId);
-                Map<String, Object> aggResults = queryJdbcTemplate.queryForMap(
-                        selectSql.toString(), selectArgs.toArray());
-
+                Map<String, Object> aggResults = queryJdbcTemplate.queryForMap(selectSql.toString(), selectArgs.toArray());
                 // 构建批量 UPDATE：UPDATE header SET f1=?, f2=?, f3=? WHERE ...
                 StringBuilder updateSql = new StringBuilder("UPDATE ");
                 updateSql.append(plan.root().target().qualifiedName()).append(" SET ");
                 List<String> setClauses = new ArrayList<>();
                 List<Object> updateArgs = new ArrayList<>();
-
                 for (int i = 0; i < fields.size(); i++) {
                     AggregateFieldDef field = fields.get(i);
                     setClauses.add(field.targetColumn + " = ?");
                     updateArgs.add(aggResults.get("agg_" + i));
                 }
-
                 updateSql.append(String.join(", ", setClauses));
                 boolean rootWithTenant = tenantScoped(tenantId, plan.root().target().tenantColumn());
                 updateSql.append(" WHERE ");
@@ -498,17 +421,11 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                     updateArgs.add(tenantId);
                 }
                 updateArgs.add(aggregateId);
-
                 // 批量更新
                 queryJdbcTemplate.update(updateSql.toString(), updateArgs.toArray());
-
-                log.info( "批量汇总字段重算, projectionCode={}, sourceTable={}, fieldCount={}, values={}",
-                        plan.projectionCode(), first.sourceQueryTable, fields.size(), aggResults);
-
+                log.info("批量汇总字段重算, projectionCode={}, sourceTable={}, fieldCount={}, values={}", plan.projectionCode(), first.sourceQueryTable, fields.size(), aggResults);
             } catch (Exception e) {
-                log.warn( "批量汇总字段重算失败, sourceTable={}, fieldCount={}, error={}",
-                        first.sourceQueryTable, fields.size(), e.getMessage());
-
+                log.warn("批量汇总字段重算失败, sourceTable={}, fieldCount={}, error={}", first.sourceQueryTable, fields.size(), e.getMessage());
                 // 降级：逐个字段重算
                 for (AggregateFieldDef field : fields) {
                     recalculateSingleAggregate(tenantId, aggregateId, field);
@@ -524,8 +441,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         try {
             // tenantId<=0（无租户）时省略租户谓词，仅按来源外键列定位
             boolean withTenant = tenantScoped(tenantId, field.tenantColumn);
-            StringBuilder aggSql = new StringBuilder("SELECT COALESCE(").append(field.function)
-                    .append(", 0) FROM ").append(field.sourceQueryTable).append(" WHERE ");
+            StringBuilder aggSql = new StringBuilder("SELECT COALESCE(").append(field.function).append(", 0) FROM ").append(field.sourceQueryTable).append(" WHERE ");
             if (withTenant) {
                 aggSql.append(field.tenantColumn).append(" = ? AND ");
             }
@@ -536,12 +452,8 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             }
             aggArgs.add(aggregateId);
             Object aggValue = queryJdbcTemplate.queryForObject(aggSql.toString(), Object.class, aggArgs.toArray());
-
             boolean rootWithTenant = tenantScoped(tenantId, plan.root().target().tenantColumn());
-            StringBuilder updateSql = new StringBuilder("UPDATE ")
-                    .append(plan.root().target().qualifiedName())
-                    .append(" SET ").append(field.targetColumn).append(" = ?")
-                    .append(" WHERE ");
+            StringBuilder updateSql = new StringBuilder("UPDATE ").append(plan.root().target().qualifiedName()).append(" SET ").append(field.targetColumn).append(" = ?").append(" WHERE ");
             if (rootWithTenant) {
                 updateSql.append(plan.root().target().tenantColumn()).append(" = ? AND ");
             }
@@ -553,25 +465,16 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             }
             updateArgs.add(aggregateId);
             queryJdbcTemplate.update(updateSql.toString(), updateArgs.toArray());
-
-            log.info( "单字段汇总重算, projectionCode={}, field={}, value={}",
-                plan.projectionCode(), field.targetColumn, aggValue);
+            log.info("单字段汇总重算, projectionCode={}, field={}, value={}", plan.projectionCode(), field.targetColumn, aggValue);
         } catch (Exception e) {
-            log.warn( "单字段汇总重算失败, field={}, error={}",
-                    field.targetColumn, e.getMessage());
+            log.warn("单字段汇总重算失败, field={}, error={}", field.targetColumn, e.getMessage());
         }
     }
 
     /**
      * 聚合字段定义。
      */
-    private record AggregateFieldDef(
-            String targetColumn,
-            String function,
-            String sourceQueryTable,
-            String fkColumn,
-            String tenantColumn
-    ) {
+    private record AggregateFieldDef(String targetColumn, String function, String sourceQueryTable, String fkColumn, String tenantColumn) {
     }
 
     /**
@@ -579,9 +482,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      *
      * <p>仅在启用水位强校验时调用（watermark 非 null）。</p>
      */
-    private ProjectionWriteResult advanceWatermark(Long tenantId, String aggregateId,
-                                                    Long candidateOwnerVersion,
-                                                    long revision, int epoch) {
+    private ProjectionWriteResult advanceWatermark(Long tenantId, String aggregateId, Long candidateOwnerVersion, long revision, int epoch) {
         // tenantId<=0（无租户）时省略租户谓词，仅按唯一键定位
         boolean withTenant = tenantScoped(tenantId, plan.root().target().tenantColumn());
         List<Object> lockArgs = new ArrayList<>(2);
@@ -589,35 +490,26 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             lockArgs.add(tenantId);
         }
         lockArgs.add(aggregateId);
-        List<Map<String, Object>> rows = queryJdbcTemplate.queryForList(
-                watermarkLockSql(withTenant), lockArgs.toArray());
-
+        List<Map<String, Object>> rows = queryJdbcTemplate.queryForList(watermarkLockSql(withTenant), lockArgs.toArray());
         if (rows.isEmpty()) {
             // 头表不存在，需要先写入头表
             return ProjectionWriteResult.technicalFailure("HEADER_NOT_FOUND_FOR_INCREMENTAL");
         }
-
         Map<String, Object> row = rows.get(0);
         List<Object> candidate = watermarkValues(candidateOwnerVersion, revision, epoch);
         List<Object> applied = appliedWatermarkValues(row);
         int cmp = compareWatermark(candidate, applied);
-
         if (cmp == 0) {
             return ProjectionWriteResult.idempotent();
         }
         if (cmp < 0) {
             return ProjectionWriteResult.staleRejected();
         }
-
         // 只推进「候选值非 null」的水位维度（如 SUPPORT 变更不携带 BASE 根 owner_version 时，
         // 该维度既不参与 CAS 也不写入），不更新业务字段
         List<String> activeCols = activeWatermarkColumns(candidateOwnerVersion, revision, epoch);
-        String setClause = activeCols.stream()
-                .map(c -> c + " = ?")
-                .collect(java.util.stream.Collectors.joining(", "));
-        String sql = "UPDATE " + plan.root().target().qualifiedName()
-                + " SET " + setClause
-                + " WHERE ";
+        String setClause = activeCols.stream().map(c -> c + " = ?").collect(java.util.stream.Collectors.joining(", "));
+        String sql = "UPDATE " + plan.root().target().qualifiedName() + " SET " + setClause + " WHERE ";
         if (withTenant) {
             sql += plan.root().target().tenantColumn() + " = ? AND ";
         }
@@ -628,11 +520,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         }
         updateArgs.add(aggregateId);
         queryJdbcTemplate.update(sql, updateArgs.toArray());
-
-        log.info( "增量模式水位推进, projectionCode={}, tenantId={}, aggregateId={}, "
-                        + "配置列={}, {} -> {}",
-                plan.projectionCode(), tenantId, aggregateId,
-                plan.watermark().configuredColumns(), applied, candidate);
+        log.info("增量模式水位推进, projectionCode={}, tenantId={}, aggregateId={}, " + "配置列={}, {} -> {}", plan.projectionCode(), tenantId, aggregateId, plan.watermark().configuredColumns(), applied, candidate);
         return ProjectionWriteResult.applied();
     }
 
@@ -651,12 +539,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * 为了安全，仍用 SELECT FOR UPDATE + Java 水位比较作为主要路径，
      * UPSERT 仅在首次写入时使用（行不存在）。已有行走 UPDATE 部分列。</p>
      */
-    private ProjectionWriteResult writeRootNode(JdbcNodePlan rootPlan,
-                                                 Long tenantId, String aggregateId,
-                                                 Map<String, Object> data,
-                                                 Long candidateOwnerVersion,
-                                                 long revision, int epoch,
-                                                 boolean updateOnly) {
+    private ProjectionWriteResult writeRootNode(JdbcNodePlan rootPlan, Long tenantId, String aggregateId, Map<String, Object> data, Long candidateOwnerVersion, long revision, int epoch, boolean updateOnly) {
         // 水位强校验未启用时不做锁读：watermarkLockSql 引用水位列，
         // 目标读表可能没有这三个列，SELECT 会直接失败。
         // rows 为空即走 UPSERT 分支——禁用模式下 UPSERT 的
@@ -668,31 +551,23 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             lockArgs.add(tenantId);
         }
         lockArgs.add(aggregateId);
-        List<Map<String, Object>> rows = watermarkEnabled()
-                ? queryJdbcTemplate.queryForList(watermarkLockSql(withTenant), lockArgs.toArray())
-                : List.of();
+        List<Map<String, Object>> rows = watermarkEnabled() ? queryJdbcTemplate.queryForList(watermarkLockSql(withTenant), lockArgs.toArray()) : List.of();
         // 激活水位列：剔除候选值为 null 的维度（如 SUPPORT 变更不携带 BASE 根 owner_version），
         // 这些维度既不参与 CAS 比较，也不写入 SET/VALUES，避免把读表根行的水位列置空。
-        List<String> wmCols = watermarkEnabled()
-                ? activeWatermarkColumns(candidateOwnerVersion, revision, epoch)
-                : List.of();
-
+        List<String> wmCols = watermarkEnabled() ? activeWatermarkColumns(candidateOwnerVersion, revision, epoch) : List.of();
         // 动态收集写入列：只写快照实际携带的业务列。
         // 全量模式 snapshot 包含所有列，行为不变；增量模式（头表 afterImage、
         // 扩展表事件）只包含变更表的列——缺失列不得进入 SET/VALUES，
         // 否则部分行镜像（binlog_row_image=MINIMAL）会把读表已有值刷成 NULL。
         // 租户列与唯一键列作为定位列始终保留；水位三元组由 buildArgs 追加
-        List<String> writeCols = filterPresentColumns(
-                collectAllWriteColumns(rootPlan, data), data);
+        List<String> writeCols = filterPresentColumns(collectAllWriteColumns(rootPlan, data), data);
         TableSchema targetSchema = rootPlan.targetSchema();
-
         if (rows.isEmpty()) {
             if (updateOnly) {
                 // SUPPORT 补列语义：读表根行不存在 → 忽略，不 INSERT 建行（行由 BASE 事件建）。
                 // 水位模式下行不存在已被锁读确认；非水位模式锁读为空不代表行不存在，
                 // 以 UPDATE 影响行数实测存在性（0 行 → 忽略，不报错、不重投）。
-                log.info( "SUPPORT 补列且读表根行不存在，忽略, projectionCode={}, tenantId={}, aggregateId={}",
-                        plan.projectionCode(), tenantId, aggregateId);
+                log.info("SUPPORT 补列且读表根行不存在，忽略, projectionCode={}, tenantId={}, aggregateId={}", plan.projectionCode(), tenantId, aggregateId);
                 if (watermarkEnabled()) {
                     return ProjectionWriteResult.applied();
                 }
@@ -701,15 +576,12 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             // 行不存在：UPSERT 插入新行（ON DUPLICATE KEY UPDATE 处理并发首插）。
             // INSERT 列含主键列（显式写源表主键值），ON DUPLICATE 分支排除主键
             String upsertSql = buildDynamicUpsertSql(writeCols, targetSchema, wmCols);
-            return doInsert(targetSchema, upsertSql, writeCols, data,
-                    candidateOwnerVersion, revision, epoch, tenantId, aggregateId);
+            return doInsert(targetSchema, upsertSql, writeCols, data, candidateOwnerVersion, revision, epoch, tenantId, aggregateId);
         }
-
         Map<String, Object> row = rows.get(0);
         List<Object> candidate = watermarkValues(candidateOwnerVersion, revision, epoch);
         List<Object> applied = appliedWatermarkValues(row);
         int cmp = compareWatermark(candidate, applied);
-
         // 候选水位是否含可比较维度（非 null）。SUPPORT 补列（updateOnly）不携带 BASE 根
         // owner_version，若投影水位仅含该维度（如只配 applied_owner_version 一列），候选水位将全为 null，
         // compareWatermark 恒返回 0，会被误判为幂等重放，导致补列 UPDATE 永不执行。
@@ -730,7 +602,6 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                 return ProjectionWriteResult.staleRejected();
             }
         }
-
         // 行已存在：只 UPDATE 快照中实际携带的业务列 + 水位，不覆盖其他列。
         // writeCols 含 resolvedMappings 全量标准列（auto-map 下为源表全部同名列），
         // 若不裁剪，最小化 afterImage（如只带 main_status 的事件）会对未携带列
@@ -745,9 +616,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             if (isUpdateExcluded(targetSchema, col)) {
                 continue;
             }
-            boolean locator = col.equalsIgnoreCase(plan.root().target().tenantColumn())
-                    || plan.root().target().uniqueKeyColumns().stream()
-                            .anyMatch(k -> k.equalsIgnoreCase(col));
+            boolean locator = col.equalsIgnoreCase(plan.root().target().tenantColumn()) || plan.root().target().uniqueKeyColumns().stream().anyMatch(k -> k.equalsIgnoreCase(col));
             if (locator) {
                 continue;
             }
@@ -763,15 +632,13 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         String updateSql = buildDynamicUpdateSql(updateCols, wmCols, withTenant);
         // buildArgs 只含 SET 部分（业务列 + 水位三元组，按目标列类型强转），
         // WHERE 子句的 tenant（有租户时）+ aggregateId 定位参数在此追加
-        List<Object> updateArgs = new ArrayList<>(buildArgs(targetSchema, updateCols, data,
-                candidateOwnerVersion, revision, epoch, tenantId, aggregateId));
+        List<Object> updateArgs = new ArrayList<>(buildArgs(targetSchema, updateCols, data, candidateOwnerVersion, revision, epoch, tenantId, aggregateId));
         if (withTenant) {
             updateArgs.add(tenantId);
         }
         updateArgs.add(aggregateId);
         queryJdbcTemplate.update(updateSql, updateArgs.toArray());
-        log.info( "聚合头表写入已应用, projectionCode={}, tenantId={}, aggregateId={}, 写入列数={}",
-                plan.projectionCode(), tenantId, aggregateId, updateCols.size());
+        log.info("聚合头表写入已应用, projectionCode={}, tenantId={}, aggregateId={}, 写入列数={}", plan.projectionCode(), tenantId, aggregateId, updateCols.size());
         return ProjectionWriteResult.applied();
     }
 
@@ -781,14 +648,11 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * <p>非水位模式锁读为空不代表行不存在，必须用真实 UPDATE 的影响行数判断：
      * 0 行 = 读表根行不存在 → 忽略（不建行、不报错、不重投）。</p>
      */
-    private ProjectionWriteResult applySupportPatchUpdate(Long tenantId, String aggregateId,
-                                                          List<String> writeCols, Map<String, Object> data) {
+    private ProjectionWriteResult applySupportPatchUpdate(Long tenantId, String aggregateId, List<String> writeCols, Map<String, Object> data) {
         Map<String, Object> locator = extractSupportPatchLocator(data);
         List<String> updateCols = new ArrayList<>(writeCols.size());
         for (String col : writeCols) {
-            boolean locatorCol = col.equalsIgnoreCase(plan.root().target().tenantColumn())
-                    || plan.root().target().uniqueKeyColumns().stream()
-                            .anyMatch(k -> k.equalsIgnoreCase(col));
+            boolean locatorCol = col.equalsIgnoreCase(plan.root().target().tenantColumn()) || plan.root().target().uniqueKeyColumns().stream().anyMatch(k -> k.equalsIgnoreCase(col));
             if (locatorCol || isUpdateExcluded(plan.root().targetSchema(), col)) {
                 continue;
             }
@@ -809,9 +673,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         String sql;
         if (locator != null && !locator.isEmpty()) {
             // 无租户 SUPPORT 补列：仅按 joinKey 定位，省略租户谓词（joinKey 全局唯一）
-            StringBuilder sb = new StringBuilder("UPDATE ").append(plan.root().target().qualifiedName())
-                    .append(" SET ").append(String.join(" = ?, ", updateCols)).append(" = ?")
-                    .append(" WHERE ");
+            StringBuilder sb = new StringBuilder("UPDATE ").append(plan.root().target().qualifiedName()).append(" SET ").append(String.join(" = ?, ", updateCols)).append(" = ?").append(" WHERE ");
             boolean first = true;
             for (Map.Entry<String, Object> e : locator.entrySet()) {
                 if (!first) sb.append(" AND ");
@@ -830,8 +692,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             args.add(aggregateId);
         }
         int n = queryJdbcTemplate.update(sql, args.toArray());
-        log.info( "SUPPORT 补列(非水位)已应用, projectionCode={}, tenantId={}, aggregateId={}, 按定位列={}, 更新行数={}, 补列数={}",
-                plan.projectionCode(), tenantId, aggregateId, locator != null, n, updateCols.size());
+        log.info("SUPPORT 补列(非水位)已应用, projectionCode={}, tenantId={}, aggregateId={}, 按定位列={}, 更新行数={}, 补列数={}", plan.projectionCode(), tenantId, aggregateId, locator != null, n, updateCols.size());
         return ProjectionWriteResult.applied();
     }
 
@@ -855,22 +716,15 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * <p>替代原 DELETE-ALL + INSERT-ALL 模式，避免写放大。
      * 100 行中 1 行变更 → 从 DELETE 100 + INSERT 100 降到 UPDATE 1。</p>
      */
-    private ProjectionWriteResult writeChildNodes(JdbcNodePlan parentPlan,
-                                                    SnapshotNode parentSnapshot,
-                                                    Long tenantId, String aggregateId) {
+    private ProjectionWriteResult writeChildNodes(JdbcNodePlan parentPlan, SnapshotNode parentSnapshot, Long tenantId, String aggregateId) {
         TargetNode parentNode = parentPlan.target();
         if (parentNode.children() == null || parentNode.children().isEmpty()) {
             return ProjectionWriteResult.applied();
         }
-
         for (TargetNode childNode : parentNode.children()) {
             List<SnapshotNode> childSnapshots = parentSnapshot.getChildrenOf(childNode);
-
             // 外键值从父数据取
-            String fkValue = getValue(parentSnapshot.getData(), childNode.foreignKeyColumn()) != null
-                    ? String.valueOf(getValue(parentSnapshot.getData(), childNode.foreignKeyColumn()))
-                    : aggregateId;
-
+            String fkValue = getValue(parentSnapshot.getData(), childNode.foreignKeyColumn()) != null ? String.valueOf(getValue(parentSnapshot.getData(), childNode.foreignKeyColumn())) : aggregateId;
             // 收集写入列：以所有子行数据的列并集为基准，
             // 避免第一行缺少扩展表列时后续行的扩展列被丢弃
             JdbcNodePlan childPlan = plan.childPlan(childNode);
@@ -896,42 +750,30 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                         writeCols = collectTargetDrivenColumns(childTargetSchema, unionLower, childNode);
                     } else {
                         // 降级：用并集中第一行的结构 + 并集列名兜底
-                        writeCols = collectSourceDrivenColumnsFromUnion(
-                                originalName, childNode.tenantColumn(),
-                                childNode.foreignKeyColumn(), childNode.uniqueKeyColumns());
+                        writeCols = collectSourceDrivenColumnsFromUnion(originalName, childNode.tenantColumn(), childNode.foreignKeyColumn(), childNode.uniqueKeyColumns());
                     }
                 }
             }
             if (writeCols == null || writeCols.isEmpty()) continue;
-
             // 三路合并优化：快照指纹比对，跳过无变化的子表
             List<String> uniqueKeys = childNode.uniqueKeyColumns();
-
             // 计算新快照的指纹
             String newFingerprint = SnapshotFingerprint.calculate(childSnapshots, uniqueKeys);
-
             // 从缓存获取上次指纹（基于 tenantId + aggregateId + childTable）
             String fingerprintKey = buildFingerprintKey(tenantId, aggregateId, childNode.qualifiedName());
             String oldFingerprint = snapshotFingerprintCache.get().get(fingerprintKey);
-
             // 指纹一致 → 快照未变化 → 跳过 SELECT 和 diff
-            if (newFingerprint != null && !newFingerprint.isEmpty()
-                    && newFingerprint.equals(oldFingerprint)) {
-                log.info( "子表快照指纹匹配，跳过三路合并, projectionCode={}, 子表={}, 行数={}, fingerprint={}",
-                        plan.projectionCode(), childNode.qualifiedName(),
-                        childSnapshots.size(), newFingerprint.substring(0, Math.min(16, newFingerprint.length())));
-
+            if (newFingerprint != null && !newFingerprint.isEmpty() && newFingerprint.equals(oldFingerprint)) {
+                log.info("子表快照指纹匹配，跳过三路合并, projectionCode={}, 子表={}, 行数={}, fingerprint={}", plan.projectionCode(), childNode.qualifiedName(), childSnapshots.size(), newFingerprint.substring(0, Math.min(16, newFingerprint.length())));
                 // 递归写入孙节点
                 for (SnapshotNode childSnapshot : childSnapshots) {
-                    ProjectionWriteResult gcResult = writeChildNodes(
-                            childPlan, childSnapshot, tenantId, fkValue);
+                    ProjectionWriteResult gcResult = writeChildNodes(childPlan, childSnapshot, tenantId, fkValue);
                     if (!gcResult.isApplied()) {
                         return gcResult;
                     }
                 }
                 continue; // 跳过本层三路合并
             }
-
             // 新行先裁剪到该行实际写入列口径（定位列 + 并集∩行内拥有列），
             // 使 diff 比较与 oldRow（SELECT 写入列口径）完全对齐，
             // 避免源库独有列（读表没有的列）反复触发误判 UPDATE
@@ -947,17 +789,12 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                     newRows.add(trimmed);
                 }
             }
-
             // SELECT 旧数据（只取写入列 + 唯一键列）
-            List<Map<String, Object>> oldRows = selectExistingChildRows(
-                    childNode, tenantId, fkValue, writeCols, uniqueKeys);
-
+            List<Map<String, Object>> oldRows = selectExistingChildRows(childNode, tenantId, fkValue, writeCols, uniqueKeys);
             // 计算 diff
             LineTableMerger.MergeResult diff = LineTableMerger.diff(oldRows, newRows, uniqueKeys);
-
             // 按唯一键构建新数据索引（用于 UPDATE/DELETE 定位参数）
             Map<String, Map<String, Object>> newIndex = LineTableMerger.indexBy(newRows, uniqueKeys);
-
             // DELETE 旧行（按唯一键精确删除）
             if (!diff.toDelete().isEmpty()) {
                 // tenantId<=0（无租户）时省略租户谓词，仅按外键 + 唯一键定位
@@ -975,7 +812,6 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                     queryJdbcTemplate.update(deleteByUkSql, delArgs.toArray());
                 }
             }
-
             // UPDATE 变更行
             // SET 子句按每行实际拥有的列动态生成（同列集合复用缓存 SQL）：
             // 快照中缺失的列不参与 SET，避免把目标读表已有值刷成 NULL
@@ -988,17 +824,12 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                     Map<String, Object> newRow = pair.newRow();
                     Map<String, Object> lowerIndex = toLowerIndex(newRow);
                     List<String> rowCols = rowWriteColumns(writeCols, lowerIndex, childNode, uniqueKeys);
-                    String updateSql = updateSqlCache.computeIfAbsent(
-                            String.join(",", rowCols),
-                            k -> buildChildUpdateSql(childNode, rowCols, uniqueKeys,
-                                    childTargetSchema, withTenant));
+                    String updateSql = updateSqlCache.computeIfAbsent(String.join(",", rowCols), k -> buildChildUpdateSql(childNode, rowCols, uniqueKeys, childTargetSchema, withTenant));
                     List<Object> updateArgs = new ArrayList<>();
                     // SET 子句的值：只收集业务列（排除 tenant/fk/uniqueKey 与主键列，
                     // 条件必须与 buildChildUpdateSql 的 SET 生成严格一致，否则参数错位）
                     for (String col : rowCols) {
-                        boolean isLocator = col.equalsIgnoreCase(childNode.tenantColumn())
-                                || col.equalsIgnoreCase(childNode.foreignKeyColumn())
-                                || uniqueKeys.stream().anyMatch(uk -> uk.equalsIgnoreCase(col));
+                        boolean isLocator = col.equalsIgnoreCase(childNode.tenantColumn()) || col.equalsIgnoreCase(childNode.foreignKeyColumn()) || uniqueKeys.stream().anyMatch(uk -> uk.equalsIgnoreCase(col));
                         if (!isLocator && !isUpdateExcluded(childTargetSchema, col)) {
                             updateArgs.add(coerceValue(childTargetSchema, col, getFromIndex(lowerIndex, col)));
                         }
@@ -1014,16 +845,13 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                     queryJdbcTemplate.update(updateSql, updateArgs.toArray());
                 }
             }
-
             // INSERT 新行（同样按行裁剪列，只写该行实际拥有的列）
             if (!diff.toInsert().isEmpty()) {
                 Map<String, String> insertSqlCache = new LinkedHashMap<>();
                 for (Map<String, Object> newRow : diff.toInsert()) {
                     Map<String, Object> lowerIndex = toLowerIndex(newRow);
                     List<String> rowCols = rowWriteColumns(writeCols, lowerIndex, childNode, uniqueKeys);
-                    String insertSql = insertSqlCache.computeIfAbsent(
-                            String.join(",", rowCols), k -> buildNodeUpsertSql(
-                                    childNode, rowCols, childTargetSchema));
+                    String insertSql = insertSqlCache.computeIfAbsent(String.join(",", rowCols), k -> buildNodeUpsertSql(childNode, rowCols, childTargetSchema));
                     List<Object> args = new ArrayList<>();
                     for (String col : rowCols) {
                         if (col.equalsIgnoreCase(childNode.tenantColumn())) {
@@ -1037,27 +865,19 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                     queryJdbcTemplate.update(insertSql, args.toArray());
                 }
             }
-
             // 递归写入孙节点
             for (SnapshotNode childSnapshot : childSnapshots) {
-                ProjectionWriteResult gcResult = writeChildNodes(
-                        childPlan, childSnapshot, tenantId, fkValue);
+                ProjectionWriteResult gcResult = writeChildNodes(childPlan, childSnapshot, tenantId, fkValue);
                 if (!gcResult.isApplied()) {
                     return gcResult;
                 }
             }
-
             // 三路合并成功后更新指纹缓存
             if (newFingerprint != null && !newFingerprint.isEmpty()) {
                 snapshotFingerprintCache.get().put(fingerprintKey, newFingerprint);
             }
-
-            log.info( "聚合子表三路合并已应用, projectionCode={}, 子表={}, "
-                            + "新增={}, 更新={}, 删除={}",
-                    plan.projectionCode(), childNode.qualifiedName(),
-                    diff.toInsert().size(), diff.toUpdate().size(), diff.toDelete().size());
+            log.info("聚合子表三路合并已应用, projectionCode={}, 子表={}, " + "新增={}, 更新={}, 删除={}", plan.projectionCode(), childNode.qualifiedName(), diff.toInsert().size(), diff.toUpdate().size(), diff.toDelete().size());
         }
-
         return ProjectionWriteResult.applied();
     }
 
@@ -1071,22 +891,16 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
     /**
      * 查询子读表现有行：只取写入列 + 唯一键列。
      */
-    private List<Map<String, Object>> selectExistingChildRows(
-            TargetNode childNode, Long tenantId, String fkValue,
-            List<String> writeCols, List<String> uniqueKeys) {
+    private List<Map<String, Object>> selectExistingChildRows(TargetNode childNode, Long tenantId, String fkValue, List<String> writeCols, List<String> uniqueKeys) {
         Set<String> selectCols = new java.util.LinkedHashSet<>();
         selectCols.add(childNode.tenantColumn());
         selectCols.add(childNode.foreignKeyColumn());
         for (String col : writeCols) selectCols.add(col);
         for (String uk : uniqueKeys) selectCols.add(uk);
-
         // tenantId<=0（无租户）时 WHERE 省略租户谓词，仅按外键定位。
         // SELECT 列清单仍保留租户列：读表始终写入该列，回读后需与快照行做三路合并比对
         boolean withTenant = tenantScoped(tenantId, childNode.tenantColumn());
-        StringBuilder sql = new StringBuilder("SELECT ")
-                .append(String.join(", ", selectCols))
-                .append(" FROM ").append(childNode.qualifiedName())
-                .append(" WHERE ");
+        StringBuilder sql = new StringBuilder("SELECT ").append(String.join(", ", selectCols)).append(" FROM ").append(childNode.qualifiedName()).append(" WHERE ");
         if (withTenant) {
             sql.append(childNode.tenantColumn()).append(" = ? AND ");
         }
@@ -1104,8 +918,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      *
      * @param withTenant 是否拼接租户谓词，见 {@link #tenantScoped}
      */
-    private String buildDeleteByUniqueKeysSql(TargetNode childNode, List<String> uniqueKeys,
-                                              boolean withTenant) {
+    private String buildDeleteByUniqueKeysSql(TargetNode childNode, List<String> uniqueKeys, boolean withTenant) {
         StringBuilder sb = new StringBuilder("DELETE FROM ");
         sb.append(childNode.qualifiedName());
         sb.append(" WHERE ");
@@ -1128,17 +941,13 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      *
      * @param withTenant 是否拼接租户谓词，见 {@link #tenantScoped}
      */
-    private String buildChildUpdateSql(TargetNode childNode, List<String> writeCols,
-                                        List<String> uniqueKeys, TableSchema childTargetSchema,
-                                        boolean withTenant) {
+    private String buildChildUpdateSql(TargetNode childNode, List<String> writeCols, List<String> uniqueKeys, TableSchema childTargetSchema, boolean withTenant) {
         StringBuilder sb = new StringBuilder("UPDATE ");
         sb.append(childNode.qualifiedName()).append(" SET ");
         List<String> setClauses = new ArrayList<>();
         for (String col : writeCols) {
             // 排除定位列：租户、外键、唯一键（它们出现在 WHERE 中，不需要 SET）
-            boolean isLocator = col.equalsIgnoreCase(childNode.tenantColumn())
-                    || col.equalsIgnoreCase(childNode.foreignKeyColumn())
-                    || uniqueKeys.stream().anyMatch(uk -> uk.equalsIgnoreCase(col));
+            boolean isLocator = col.equalsIgnoreCase(childNode.tenantColumn()) || col.equalsIgnoreCase(childNode.foreignKeyColumn()) || uniqueKeys.stream().anyMatch(uk -> uk.equalsIgnoreCase(col));
             if (!isLocator && !isUpdateExcluded(childTargetSchema, col)) {
                 setClauses.add(col + " = ?");
             }
@@ -1156,7 +965,6 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
     }
 
     // ─── SQL 构建 ───
-
     /**
      * 读表 SQL 是否拼接租户谓词：{@code tenantId > 0} 且目标节点声明了租户列名时才拼接。
      *
@@ -1176,8 +984,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * @return 需要拼接租户谓词返回 {@code true}
      */
     private static boolean tenantScoped(Long tenantId, String tenantColumn) {
-        return tenantId != null && tenantId > 0L
-                && tenantColumn != null && !tenantColumn.isBlank();
+        return tenantId != null && tenantId > 0L && tenantColumn != null && !tenantColumn.isBlank();
     }
 
     /**
@@ -1193,18 +1000,15 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      *       补齐宽表 DDL 后重新执行全量同步即可回填该列</li>
      * </ol>
      */
-    private List<String> collectAllWriteColumns(JdbcNodePlan rootPlan,
-                                                 Map<String, Object> snapshot) {
+    private List<String> collectAllWriteColumns(JdbcNodePlan rootPlan, Map<String, Object> snapshot) {
         // 先收集头表映射的标准列
         List<String> cols = new ArrayList<>(plan.root().writeColumns());
-
         // 再把快照中存在、但尚未纳入的列补上（来自扩展表合并）
         TableSchema target = rootPlan.targetSchema();
         Set<String> existing = new java.util.LinkedHashSet<>();
         for (String c : cols) {
             existing.add(c.toLowerCase(Locale.ROOT));
         }
-
         List<String> extraCols = new ArrayList<>();
         List<String> skippedCols = new ArrayList<>();
         Set<String> excluded = new java.util.LinkedHashSet<>(plan.root().target().excludedTargetColumns());
@@ -1224,7 +1028,6 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             if (configExcluded) {
                 continue;
             }
-
             // 优先用目标 schema 中的规范列名
             ColumnDefinition tc = target != null ? target.findColumn(col) : null;
             if (tc != null && isInsertNonWritable(target, tc)) {
@@ -1241,18 +1044,12 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                 skippedCols.add(col);
             }
         }
-
         if (!skippedCols.isEmpty()) {
-            log.warn( "快照携带的目标读表缺失列已跳过写入, projectionCode={}, table={}, "
-                            + "缺失列={}, 建议: 补齐宽表 DDL 后重跑全量同步回填该列",
-                    plan.projectionCode(), plan.root().target().qualifiedName(), skippedCols);
+            log.warn("快照携带的目标读表缺失列已跳过写入, projectionCode={}, table={}, " + "缺失列={}, 建议: 补齐宽表 DDL 后重跑全量同步回填该列", plan.projectionCode(), plan.root().target().qualifiedName(), skippedCols);
         }
         if (!extraCols.isEmpty()) {
-            log.info( "头表写入列收集完成, projectionCode={}, 标准列数={}, 扩展列数={}, 总列数={}, snapshot列数={}",
-                    plan.projectionCode(), cols.size() - extraCols.size(),
-                    extraCols.size(), cols.size(), snapshot.size());
+            log.info("头表写入列收集完成, projectionCode={}, 标准列数={}, 扩展列数={}, 总列数={}, snapshot列数={}", plan.projectionCode(), cols.size() - extraCols.size(), extraCols.size(), cols.size(), snapshot.size());
         }
-
         return cols;
     }
 
@@ -1265,8 +1062,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         TargetNode root = plan.root().target();
         // 只锁读已配置的水位列（部分配置时不引用未配置列，目标表无需建这些列）
         String cols = String.join(", ", plan.watermark().configuredColumns());
-        StringBuilder sb = new StringBuilder("SELECT ").append(cols)
-                .append(" FROM ").append(root.qualifiedName()).append(" WHERE ");
+        StringBuilder sb = new StringBuilder("SELECT ").append(cols).append(" FROM ").append(root.qualifiedName()).append(" WHERE ");
         if (withTenant) {
             sb.append(root.tenantColumn()).append(" = ? AND ");
         }
@@ -1403,9 +1199,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         Map<String, Object> lowerIndex = toLowerIndex(data);
         List<String> filtered = new ArrayList<>(writeCols.size());
         for (String col : writeCols) {
-            boolean isLocator = col.equalsIgnoreCase(plan.root().target().tenantColumn())
-                    || plan.root().target().uniqueKeyColumns().stream()
-                            .anyMatch(k -> k.equalsIgnoreCase(col));
+            boolean isLocator = col.equalsIgnoreCase(plan.root().target().tenantColumn()) || plan.root().target().uniqueKeyColumns().stream().anyMatch(k -> k.equalsIgnoreCase(col));
             if (isLocator || lowerIndex.containsKey(col.toLowerCase(Locale.ROOT))) {
                 filtered.add(col);
             }
@@ -1427,8 +1221,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         if ("YES".equalsIgnoreCase(col.isGenerated())) {
             return true;
         }
-        return "YES".equalsIgnoreCase(col.isAutoincrement())
-                && (target == null || !target.isPrimaryKey(col.columnName()));
+        return "YES".equalsIgnoreCase(col.isAutoincrement()) && (target == null || !target.isPrimaryKey(col.columnName()));
     }
 
     /**
@@ -1444,22 +1237,17 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * 目标驱动收集列：以读表 DDL 为基准，从归一化索引中 O(1) 查找值。
      * 读表有的列才写入，读表没有的列自动跳过。
      */
-    private List<String> collectTargetDrivenColumns(TableSchema targetSchema,
-                                                     Map<String, Object> lowerIndex,
-                                                     TargetNode node) {
+    private List<String> collectTargetDrivenColumns(TableSchema targetSchema, Map<String, Object> lowerIndex, TargetNode node) {
         List<String> cols = new ArrayList<>();
         Set<String> seen = new java.util.LinkedHashSet<>();
-
         // 先加租户列和外键列（必写）
         addUnique(cols, seen, node.tenantColumn());
         addUnique(cols, seen, node.foreignKeyColumn());
-
         // 遍历读表列，从归一化索引 O(1) 查找
         for (ColumnDefinition col : targetSchema.columns()) {
             String colName = col.columnName();
             if (isInsertNonWritable(targetSchema, col)) continue;
             if (seen.contains(colName.toLowerCase(Locale.ROOT))) continue;
-
             // 只加索引中有对应 key 的列
             if (lowerIndex.containsKey(colName.toLowerCase(Locale.ROOT))) {
                 addUnique(cols, seen, colName);
@@ -1472,10 +1260,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * 源数据驱动收集列（降级兜底，无内省 schema 时使用）。
      * 框架内部标记键（__delta__/__delete__）不参与写列。
      */
-    private List<String> collectSourceDrivenColumns(Map<String, Object> data,
-                                                     String tenantColumn,
-                                                     String foreignKeyColumn,
-                                                     List<String> uniqueKeyColumns) {
+    private List<String> collectSourceDrivenColumns(Map<String, Object> data, String tenantColumn, String foreignKeyColumn, List<String> uniqueKeyColumns) {
         List<String> cols = new ArrayList<>();
         Set<String> existing = new java.util.LinkedHashSet<>();
         addUnique(cols, existing, tenantColumn);
@@ -1501,10 +1286,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      *
      * @param originalNameMap lower-case 列名 → 原始列名
      */
-    private List<String> collectSourceDrivenColumnsFromUnion(Map<String, String> originalNameMap,
-                                                              String tenantColumn,
-                                                              String foreignKeyColumn,
-                                                              List<String> uniqueKeyColumns) {
+    private List<String> collectSourceDrivenColumnsFromUnion(Map<String, String> originalNameMap, String tenantColumn, String foreignKeyColumn, List<String> uniqueKeyColumns) {
         List<String> cols = new ArrayList<>();
         Set<String> existing = new java.util.LinkedHashSet<>();
         addUnique(cols, existing, tenantColumn);
@@ -1529,8 +1311,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * 判断列名是否为框架内部标记键（行级 delta/delete 标记），内部标记永不进入 SQL。
      */
     private static boolean isInternalMarker(String col) {
-        return SnapshotNode.DELTA_MARKER.equals(col) || SnapshotNode.DELETE_MARKER.equals(col)
-                || SnapshotNode.SUPPORT_PATCH_MARKER.equals(col);
+        return SnapshotNode.DELTA_MARKER.equals(col) || SnapshotNode.DELETE_MARKER.equals(col) || SnapshotNode.SUPPORT_PATCH_MARKER.equals(col);
     }
 
     /**
@@ -1547,9 +1328,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * @param uniqueKeys 唯一键列
      * @return 该行实际应写入的列（定位列在前）
      */
-    private List<String> rowWriteColumns(List<String> unionCols,
-                                          Map<String, Object> lowerIndex,
-                                          TargetNode node, List<String> uniqueKeys) {
+    private List<String> rowWriteColumns(List<String> unionCols, Map<String, Object> lowerIndex, TargetNode node, List<String> uniqueKeys) {
         List<String> cols = new ArrayList<>();
         Set<String> seen = new java.util.LinkedHashSet<>();
         addUnique(cols, seen, node.tenantColumn());
@@ -1575,9 +1354,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
     }
 
     private String buildDynamicUpdateSql(List<String> writeCols) {
-        return buildDynamicUpdateSql(writeCols,
-                watermarkEnabled() ? plan.watermark().configuredColumns() : List.of(),
-                true);
+        return buildDynamicUpdateSql(writeCols, watermarkEnabled() ? plan.watermark().configuredColumns() : List.of(), true);
     }
 
     /**
@@ -1585,8 +1362,7 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      *
      * @param withTenant 是否拼接租户谓词，见 {@link #tenantScoped}；省略时仅按唯一键定位
      */
-    private String buildDynamicUpdateSql(List<String> writeCols, List<String> watermarkCols,
-                                          boolean withTenant) {
+    private String buildDynamicUpdateSql(List<String> writeCols, List<String> watermarkCols, boolean withTenant) {
         List<String> setCols = new ArrayList<>(writeCols);
         setCols.addAll(watermarkCols);
         StringBuilder sb = new StringBuilder();
@@ -1608,7 +1384,6 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         if (watermarkEnabled()) {
             allCols.addAll(plan.watermark().configuredColumns());
         }
-
         StringBuilder sb = new StringBuilder();
         sb.append("INSERT INTO ").append(plan.root().target().qualifiedName()).append(" (");
         sb.append(String.join(", ", allCols)).append(") VALUES (");
@@ -1624,10 +1399,8 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * 业务列 + 水位列，不覆盖 snapshot 中未包含的列，也不得改主键。
      * 这样增量模式下扩展表事件只会补充扩展列，不会覆盖头表已有的字段。</p>
      */
-    private String buildDynamicUpsertSql(List<String> writeCols,
-                                          TableSchema targetSchema) {
-        return buildDynamicUpsertSql(writeCols, targetSchema,
-                watermarkEnabled() ? plan.watermark().configuredColumns() : List.of());
+    private String buildDynamicUpsertSql(List<String> writeCols, TableSchema targetSchema) {
+        return buildDynamicUpsertSql(writeCols, targetSchema, watermarkEnabled() ? plan.watermark().configuredColumns() : List.of());
     }
 
     /**
@@ -1636,24 +1409,18 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * <p>SUPPORT/子表变更可能不携带 BASE 根 owner_version（候选为 null），
      * 对应水位列必须从 SET/VALUES 中剔除，否则会把读表根行的水位列置空或引发列数错位。</p>
      */
-    private String buildDynamicUpsertSql(List<String> writeCols,
-                                          TableSchema targetSchema,
-                                          List<String> watermarkCols) {
+    private String buildDynamicUpsertSql(List<String> writeCols, TableSchema targetSchema, List<String> watermarkCols) {
         List<String> allCols = new ArrayList<>(writeCols);
         allCols.addAll(watermarkCols);
-
         StringBuilder sb = new StringBuilder();
         sb.append("INSERT INTO ").append(plan.root().target().qualifiedName()).append(" (");
         sb.append(String.join(", ", allCols)).append(") VALUES (");
         sb.append("?, ".repeat(allCols.size() - 1)).append("?)");
-
         // ON DUPLICATE KEY UPDATE：只更新业务列（+ 水位列），排除租户、唯一键与主键列
         sb.append(" ON DUPLICATE KEY UPDATE ");
         List<String> updateParts = new ArrayList<>();
         for (String col : writeCols) {
-            boolean isLocator = col.equalsIgnoreCase(plan.root().target().tenantColumn())
-                    || plan.root().target().uniqueKeyColumns().stream()
-                            .anyMatch(uk -> uk.equalsIgnoreCase(col));
+            boolean isLocator = col.equalsIgnoreCase(plan.root().target().tenantColumn()) || plan.root().target().uniqueKeyColumns().stream().anyMatch(uk -> uk.equalsIgnoreCase(col));
             if (!isLocator && !isUpdateExcluded(targetSchema, col)) {
                 updateParts.add(col + " = VALUES(" + col + ")");
             }
@@ -1673,13 +1440,9 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         return sb.toString();
     }
 
-    private ProjectionWriteResult doInsert(TableSchema targetSchema, String insertSql, List<String> writeCols,
-                                            Map<String, Object> data,
-                                            Long ownerVersion, long revision, int epoch,
-                                            Long tenantId, String aggregateId) {
+    private ProjectionWriteResult doInsert(TableSchema targetSchema, String insertSql, List<String> writeCols, Map<String, Object> data, Long ownerVersion, long revision, int epoch, Long tenantId, String aggregateId) {
         try {
-            List<Object> args = buildArgs(targetSchema, writeCols, data,
-                    ownerVersion, revision, epoch, tenantId, aggregateId);
+            List<Object> args = buildArgs(targetSchema, writeCols, data, ownerVersion, revision, epoch, tenantId, aggregateId);
             queryJdbcTemplate.update(insertSql, args.toArray());
             return ProjectionWriteResult.applied();
         } catch (DuplicateKeyException e) {
@@ -1687,39 +1450,28 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         }
     }
 
-    private List<Object> buildArgs(List<String> writeCols, Map<String, Object> data,
-                                    Long ownerVersion, long revision, int epoch,
-                                    Long tenantId, String aggregateId) {
+    private List<Object> buildArgs(List<String> writeCols, Map<String, Object> data, Long ownerVersion, long revision, int epoch, Long tenantId, String aggregateId) {
         return buildArgs(null, writeCols, data, ownerVersion, revision, epoch, tenantId, aggregateId);
     }
 
-    private List<Object> buildArgs(TableSchema targetSchema, List<String> writeCols, Map<String, Object> data,
-                                    Long ownerVersion, long revision, int epoch,
-                                    Long tenantId, String aggregateId) {
+    private List<Object> buildArgs(TableSchema targetSchema, List<String> writeCols, Map<String, Object> data, Long ownerVersion, long revision, int epoch, Long tenantId, String aggregateId) {
         Map<String, Object> lowerIndex = toLowerIndex(data);
         return buildArgsIndexed(targetSchema, writeCols, lowerIndex, ownerVersion, revision, epoch, tenantId, aggregateId);
     }
 
-    private List<Object> buildArgsIndexed(List<String> writeCols, Map<String, Object> lowerIndex,
-                                           Long ownerVersion, long revision, int epoch,
-                                           Long tenantId, String aggregateId) {
-        return buildArgsIndexed(null, writeCols, lowerIndex,
-                ownerVersion, revision, epoch, tenantId, aggregateId);
+    private List<Object> buildArgsIndexed(List<String> writeCols, Map<String, Object> lowerIndex, Long ownerVersion, long revision, int epoch, Long tenantId, String aggregateId) {
+        return buildArgsIndexed(null, writeCols, lowerIndex, ownerVersion, revision, epoch, tenantId, aggregateId);
     }
 
     /**
      * 组装写入参数；提供目标 schema 时按列类型强转（时间戳→DATETIME 等）。
      */
-    private List<Object> buildArgsIndexed(TableSchema targetSchema, List<String> writeCols,
-                                           Map<String, Object> lowerIndex,
-                                           Long ownerVersion, long revision, int epoch,
-                                           Long tenantId, String aggregateId) {
+    private List<Object> buildArgsIndexed(TableSchema targetSchema, List<String> writeCols, Map<String, Object> lowerIndex, Long ownerVersion, long revision, int epoch, Long tenantId, String aggregateId) {
         List<Object> args = new ArrayList<>();
         for (String col : writeCols) {
             if (col.equalsIgnoreCase(plan.root().target().tenantColumn())) {
                 args.add(tenantId);
-            } else if (plan.root().target().uniqueKeyColumns().stream()
-                    .anyMatch(k -> k.equalsIgnoreCase(col))) {
+            } else if (plan.root().target().uniqueKeyColumns().stream().anyMatch(k -> k.equalsIgnoreCase(col))) {
                 args.add(aggregateId);
             } else {
                 args.add(coerceValue(targetSchema, col, getFromIndex(lowerIndex, col)));

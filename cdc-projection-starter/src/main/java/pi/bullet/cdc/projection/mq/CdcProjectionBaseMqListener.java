@@ -1,5 +1,8 @@
 package pi.bullet.cdc.projection.mq;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -8,9 +11,7 @@ import pi.bullet.cdc.projection.model.CdcRowChangeEvent;
 import pi.bullet.cdc.projection.model.SourceCoordinates;
 import pi.bullet.cdc.projection.runtime.CdcProjectionMetrics;
 import pi.bullet.cdc.projection.runtime.ProjectionRegistrar;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.client.apis.consumer.ConsumeResult;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -54,24 +55,20 @@ import java.util.Set;
  *
  * @author bullet
  */
-@Slf4j
 public class CdcProjectionBaseMqListener implements CdcMessageListener {
-
+    private static final Logger log = LoggerFactory.getLogger(CdcProjectionBaseMqListener.class);
     /**
      * 解析失败丢弃原因
      */
     private static final String REASON_PARSE_FAILURE = "parse-failure";
-
     /**
      * 变更类型未知丢弃原因
      */
     private static final String REASON_UNKNOWN_TYPE = "unknown-change-type";
-
     /**
      * 登记器
      */
     private final ProjectionRegistrar registrar;
-
     /**
      * 指标门面
      */
@@ -106,23 +103,18 @@ public class CdcProjectionBaseMqListener implements CdcMessageListener {
             events = parseEvents(body);
         } catch (IllegalArgumentException exception) {
             metrics.dropped(REASON_PARSE_FAILURE);
-            log.info( "CDC 行变更消息解析失败, 已按坏消息丢弃, len={}, 原因: {}",
-                    body == null ? 0 : body.length(), exception.getMessage());
+            log.info("CDC 行变更消息解析失败, 已按坏消息丢弃, len={}, 原因: {}", body == null ? 0 : body.length(), exception.getMessage());
             return ConsumeResult.SUCCESS;
         }
         if (events.isEmpty()) {
             return ConsumeResult.SUCCESS;
         }
         for (CdcRowChangeEvent event : events) {
-            log.debug( "CDC 行变更消息解析成功, event={}@{}.{}, changedColumns={}",
-                    event.getChangeType(), event.getSchema(), event.getTable(),
-                    event.getChangedColumns());
+            log.debug("CDC 行变更消息解析成功, event={}@{}.{}, changedColumns={}", event.getChangeType(), event.getSchema(), event.getTable(), event.getChangedColumns());
             try {
                 registrar.register(event);
             } catch (RuntimeException e) {
-                log.warn( "CDC 行变更消息登记失败, 交 MQ 重投, event={}@{}.{}, 异常类型: {}",
-                        event.getChangeType(), event.getSchema(), event.getTable(),
-                        e.getClass().getSimpleName());
+                log.warn("CDC 行变更消息登记失败, 交 MQ 重投, event={}@{}.{}, 异常类型: {}", event.getChangeType(), event.getSchema(), event.getTable(), e.getClass().getSimpleName());
                 return ConsumeResult.FAILURE;
             }
         }
@@ -167,38 +159,31 @@ public class CdcProjectionBaseMqListener implements CdcMessageListener {
      */
     private List<CdcRowChangeEvent> parseFlatMessage(JSONObject json) {
         if (json.getBooleanValue("isDdl", false)) {
-            log.debug( "CDC DDL 消息跳过登记, database={}, table={}, type={}",
-                    json.getString("database"), json.getString("table"), json.getString("type"));
+            log.debug("CDC DDL 消息跳过登记, database={}, table={}, type={}", json.getString("database"), json.getString("table"), json.getString("type"));
             return Collections.emptyList();
         }
         ChangeType changeType = resolveChangeType(json);
         if (changeType == null) {
             metrics.dropped(REASON_UNKNOWN_TYPE);
-            log.info( "CDC 行变更消息类型未知, 已丢弃, database={}, table={}, type={}",
-                    json.getString("database"), json.getString("table"), json.getString("type"));
+            log.info("CDC 行变更消息类型未知, 已丢弃, database={}, table={}, type={}", json.getString("database"), json.getString("table"), json.getString("type"));
             return Collections.emptyList();
         }
         JSONArray data = json.getJSONArray("data");
         if (data == null || data.isEmpty()) {
-            log.debug( "CDC 行变更消息无行数据, 跳过登记, type={}, database={}, table={}",
-                    changeType, json.getString("database"), json.getString("table"));
+            log.debug("CDC 行变更消息无行数据, 跳过登记, type={}, database={}, table={}", changeType, json.getString("database"), json.getString("table"));
             return Collections.emptyList();
         }
         JSONArray old = json.getJSONArray("old");
         String database = json.getString("database");
         String table = json.getString("table");
-        SourceCoordinates coordinates = SourceCoordinates.builder()
-                .database(database)
-                .timestamp(json.getLong("ts"))
-                .build();
+        SourceCoordinates coordinates = SourceCoordinates.builder().database(database).timestamp(json.getLong("ts")).build();
         List<CdcRowChangeEvent> events = new ArrayList<>(data.size());
         for (int i = 0; i < data.size(); i++) {
             JSONObject afterRow = data.getJSONObject(i);
             if (afterRow == null) {
                 continue;
             }
-            Map<String, Object> afterImage = changeType == ChangeType.DELETE
-                    ? Collections.emptyMap() : toImage(afterRow);
+            Map<String, Object> afterImage = changeType == ChangeType.DELETE ? Collections.emptyMap() : toImage(afterRow);
             Map<String, Object> beforeImage;
             Set<String> changedColumns;
             if (changeType == ChangeType.INSERT) {
@@ -212,16 +197,7 @@ public class CdcProjectionBaseMqListener implements CdcMessageListener {
                 beforeImage = toBeforeImage(afterRow, oldRow);
                 changedColumns = toColumnNames(oldRow);
             }
-            events.add(CdcRowChangeEvent.builder()
-                    .sourceCoordinates(coordinates)
-                    .database(database)
-                    .schema(database)
-                    .table(table)
-                    .changeType(changeType)
-                    .beforeImage(beforeImage)
-                    .afterImage(afterImage)
-                    .changedColumns(changedColumns)
-                    .build());
+            events.add(CdcRowChangeEvent.builder().sourceCoordinates(coordinates).database(database).schema(database).table(table).changeType(changeType).beforeImage(beforeImage).afterImage(afterImage).changedColumns(changedColumns).build());
         }
         return Collections.unmodifiableList(events);
     }
@@ -240,22 +216,8 @@ public class CdcProjectionBaseMqListener implements CdcMessageListener {
             return null;
         }
         JSONObject sourceJson = json.getJSONObject("sourceCoordinates");
-        SourceCoordinates coordinates = sourceJson == null ? null : SourceCoordinates.builder()
-                .database(sourceJson.getString("database"))
-                .logfileName(sourceJson.getString("logfileName"))
-                .logfileOffset(sourceJson.getLong("logfileOffset"))
-                .timestamp(sourceJson.getLong("timestamp"))
-                .build();
-        return CdcRowChangeEvent.builder()
-                .sourceCoordinates(coordinates)
-                .database(json.getString("database"))
-                .schema(json.getString("schema"))
-                .table(json.getString("table"))
-                .changeType(changeType)
-                .beforeImage(toImage(json.getJSONObject("beforeImage")))
-                .afterImage(toImage(json.getJSONObject("afterImage")))
-                .changedColumns(toColumnNames(json.getJSONArray("changedColumns")))
-                .build();
+        SourceCoordinates coordinates = sourceJson == null ? null : SourceCoordinates.builder().database(sourceJson.getString("database")).logfileName(sourceJson.getString("logfileName")).logfileOffset(sourceJson.getLong("logfileOffset")).timestamp(sourceJson.getLong("timestamp")).build();
+        return CdcRowChangeEvent.builder().sourceCoordinates(coordinates).database(json.getString("database")).schema(json.getString("schema")).table(json.getString("table")).changeType(changeType).beforeImage(toImage(json.getJSONObject("beforeImage"))).afterImage(toImage(json.getJSONObject("afterImage"))).changedColumns(toColumnNames(json.getJSONArray("changedColumns"))).build();
     }
 
     /**

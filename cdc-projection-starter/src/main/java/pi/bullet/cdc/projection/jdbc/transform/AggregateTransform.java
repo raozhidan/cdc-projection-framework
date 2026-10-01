@@ -1,11 +1,13 @@
 package pi.bullet.cdc.projection.jdbc.transform;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pi.bullet.cdc.projection.jdbc.SqlIdentifiers;
 import pi.bullet.cdc.projection.mapping.transform.FieldTransform;
 import pi.bullet.cdc.projection.mapping.transform.TransformConfig;
 import pi.bullet.cdc.projection.mapping.transform.TransformContext;
 import pi.bullet.cdc.projection.mapping.transform.TransformRegistry;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
@@ -22,9 +24,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
  *
  * @author bullet
  */
-@Slf4j
 public class AggregateTransform implements FieldTransform {
-
+    private static final Logger log = LoggerFactory.getLogger(AggregateTransform.class);
     private final JdbcTemplate jdbcTemplate;
 
     public AggregateTransform(JdbcTemplate jdbcTemplate) {
@@ -32,7 +33,9 @@ public class AggregateTransform implements FieldTransform {
     }
 
     @Override
-    public String type() { return "aggregate"; }
+    public String type() {
+        return "aggregate";
+    }
 
     @Override
     public Object apply(Object input, TransformConfig config, TransformContext ctx) {
@@ -40,13 +43,10 @@ public class AggregateTransform implements FieldTransform {
         String sourceTable = config.getString("source-query-table");
         String foreignKeyColumn = config.getString("source-foreign-key-column");
         String tenantColumn = config.getString("source-tenant-column", "tenant_id");
-
         if (function == null || sourceTable == null || foreignKeyColumn == null) {
-            log.warn( "aggregate 转换配置不完整, function={}, sourceTable={}, foreignKey={}",
-                    function, sourceTable, foreignKeyColumn);
+            log.warn("aggregate 转换配置不完整, function={}, sourceTable={}, foreignKey={}", function, sourceTable, foreignKeyColumn);
             return input;
         }
-
         // 聚合函数片段与标识符直接内插进 SQL 文本，必须先过白名单校验防注入
         try {
             SqlIdentifiers.requireSafeAggregateFunction(function);
@@ -54,19 +54,15 @@ public class AggregateTransform implements FieldTransform {
             SqlIdentifiers.requireSafe(tenantColumn);
             SqlIdentifiers.requireSafe(foreignKeyColumn);
         } catch (IllegalArgumentException e) {
-            log.warn( "aggregate 转换配置不安全已跳过, reason={}", e.getMessage());
+            log.warn("aggregate 转换配置不安全已跳过, reason={}", e.getMessage());
             return input;
         }
-
-        String sql = "SELECT COALESCE(" + function + ", 0) FROM " + sourceTable
-                + " WHERE " + tenantColumn + " = ? AND " + foreignKeyColumn + " = ?";
-
+        String sql = "SELECT COALESCE(" + function + ", 0) FROM " + sourceTable + " WHERE " + tenantColumn + " = ? AND " + foreignKeyColumn + " = ?";
         try {
-            Object result = jdbcTemplate.queryForObject(sql, Object.class,
-                    ctx.tenantId(), ctx.aggregateId());
+            Object result = jdbcTemplate.queryForObject(sql, Object.class, ctx.tenantId(), ctx.aggregateId());
             return result;
         } catch (Exception e) {
-            log.warn( "aggregate 转换查询失败, sql={}, error={}", sql, e.getMessage());
+            log.warn("aggregate 转换查询失败, sql={}, error={}", sql, e.getMessage());
             return input;
         }
     }

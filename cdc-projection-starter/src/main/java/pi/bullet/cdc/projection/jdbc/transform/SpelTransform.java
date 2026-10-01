@@ -1,11 +1,13 @@
 package pi.bullet.cdc.projection.jdbc.transform;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pi.bullet.cdc.projection.mapping.expr.ExpressionEngine;
 import pi.bullet.cdc.projection.mapping.transform.FieldTransform;
 import pi.bullet.cdc.projection.mapping.transform.TransformConfig;
 import pi.bullet.cdc.projection.mapping.transform.TransformContext;
 import pi.bullet.cdc.projection.mapping.transform.TransformRegistry;
-import lombok.extern.slf4j.Slf4j;
 
 /**
  * SpEL 表达式转换器：委托给现有 ExpressionEngine。
@@ -19,9 +21,8 @@ import lombok.extern.slf4j.Slf4j;
  *
  * @author bullet
  */
-@Slf4j
 public class SpelTransform implements FieldTransform {
-
+    private static final Logger log = LoggerFactory.getLogger(SpelTransform.class);
     private final ExpressionEngine expressionEngine;
 
     public SpelTransform(ExpressionEngine expressionEngine) {
@@ -29,7 +30,9 @@ public class SpelTransform implements FieldTransform {
     }
 
     @Override
-    public String type() { return "spel"; }
+    public String type() {
+        return "spel";
+    }
 
     @Override
     public Object apply(Object input, TransformConfig config, TransformContext ctx) {
@@ -40,8 +43,7 @@ public class SpelTransform implements FieldTransform {
         try {
             return expressionEngine.apply(expression, ctx.currentRow());
         } catch (Exception e) {
-            log.warn( "SpEL 表达式求值异常降级为 null, expression={}, error={}",
-                    expression, e.getMessage());
+            log.warn("SpEL 表达式求值异常降级为 null, expression={}, error={}", expression, e.getMessage());
             return null;
         }
     }

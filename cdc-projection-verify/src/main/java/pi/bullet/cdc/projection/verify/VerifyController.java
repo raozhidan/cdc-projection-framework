@@ -1,5 +1,8 @@
 package pi.bullet.cdc.projection.verify;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pi.bullet.cdc.projection.enums.ChangeType;
 import pi.bullet.cdc.projection.model.CdcRowChangeEvent;
 import pi.bullet.cdc.projection.model.ProjectionWriteResult;
@@ -10,7 +13,6 @@ import pi.bullet.cdc.projection.jdbc.SnapshotNode;
 import pi.bullet.cdc.projection.runtime.ProjectionRegistrar;
 import pi.bullet.cdc.projection.spi.QueryWriter;
 import pi.bullet.cdc.projection.spi.SnapshotLoader;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.client.apis.ClientException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -19,7 +21,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,36 +35,30 @@ import java.util.Set;
  *
  * @author bullet
  */
-@Slf4j
 @RestController
 @RequestMapping("/verify")
 public class VerifyController {
-
+    private static final Logger log = LoggerFactory.getLogger(VerifyController.class);
     /**
      * 事件投递器提供者（未配置 MQ 接入点时不装配）
      */
     private final ObjectProvider<CdcEventPublisher> publisherProvider;
-
     /**
      * 投影任务登记器，用于绕过 MQ 直接驱动登记链路
      */
     private final ProjectionRegistrar registrar;
-
     /**
      * 一致快照回读 SPI，用于 CAS 分支探针
      */
     private final ObjectProvider<SnapshotLoader<SnapshotNode>> snapshotLoaderProvider;
-
     /**
      * 读表写入 SPI，用于 CAS 分支探针
      */
     private final ObjectProvider<QueryWriter<SnapshotNode>> queryWriterProvider;
-
     /**
      * 源库 JdbcTemplate
      */
     private final JdbcTemplate sourceJdbcTemplate;
-
     /**
      * 读库 JdbcTemplate
      */
@@ -77,12 +72,7 @@ public class VerifyController {
      * @param sourceJdbcTemplate 源库 JdbcTemplate
      * @param queryJdbcTemplate  读库 JdbcTemplate
      */
-    public VerifyController(ObjectProvider<CdcEventPublisher> publisherProvider,
-                            ProjectionRegistrar registrar,
-                             ObjectProvider<SnapshotLoader<SnapshotNode>> snapshotLoaderProvider,
-                             ObjectProvider<QueryWriter<SnapshotNode>> queryWriterProvider,
-                            @Qualifier("sourceJdbcTemplate") JdbcTemplate sourceJdbcTemplate,
-                            @Qualifier("queryJdbcTemplate") JdbcTemplate queryJdbcTemplate) {
+    public VerifyController(ObjectProvider<CdcEventPublisher> publisherProvider, ProjectionRegistrar registrar, ObjectProvider<SnapshotLoader<SnapshotNode>> snapshotLoaderProvider, ObjectProvider<QueryWriter<SnapshotNode>> queryWriterProvider, @Qualifier("sourceJdbcTemplate") JdbcTemplate sourceJdbcTemplate, @Qualifier("queryJdbcTemplate") JdbcTemplate queryJdbcTemplate) {
         this.publisherProvider = publisherProvider;
         this.registrar = registrar;
         this.snapshotLoaderProvider = snapshotLoaderProvider;
@@ -105,27 +95,18 @@ public class VerifyController {
      * @return 写入判定结果
      */
     @PostMapping("/probe-cas")
-    public Map<String, Object> probeCas(@RequestParam Long tenantId,
-                                        @RequestParam String fulfillmentNo,
-                                        @RequestParam Long revision,
-                                        @RequestParam(defaultValue = "0") Integer writerEpoch) {
+    public Map<String, Object> probeCas(@RequestParam Long tenantId, @RequestParam String fulfillmentNo, @RequestParam Long revision, @RequestParam(defaultValue = "0") Integer writerEpoch) {
         SnapshotLoader<SnapshotNode> loader = resolveSnapshotLoader();
-        SnapshotResult<SnapshotNode> snapshotResult =
-                loader.load(tenantId, fulfillmentNo);
+        SnapshotResult<SnapshotNode> snapshotResult = loader.load(tenantId, fulfillmentNo);
         if (snapshotResult.getOutcome() != SnapshotOutcome.READY) {
             Map<String, Object> failure = new LinkedHashMap<>();
             failure.put("snapshotOutcome", String.valueOf(snapshotResult.getOutcome()));
             return failure;
         }
-
         SnapshotNode snapshot = snapshotResult.getSnapshot();
         QueryWriter<SnapshotNode> writer = resolveQueryWriter();
-        ProjectionWriteResult writeResult = writer.write(tenantId, fulfillmentNo, snapshot,
-                snapshotResult.getOwnerVersion(), revision, writerEpoch);
-
-        log.info( "CAS 探针写入完成, fulfillmentNo={}, revision={}, epoch={}, outcome={}",
-                fulfillmentNo, revision, writerEpoch, writeResult.getOutcome());
-
+        ProjectionWriteResult writeResult = writer.write(tenantId, fulfillmentNo, snapshot, snapshotResult.getOwnerVersion(), revision, writerEpoch);
+        log.info("CAS 探针写入完成, fulfillmentNo={}, revision={}, epoch={}, outcome={}", fulfillmentNo, revision, writerEpoch, writeResult.getOutcome());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("outcome", String.valueOf(writeResult.getOutcome()));
         result.put("applied", writeResult.isApplied());
@@ -148,38 +129,16 @@ public class VerifyController {
      * @return 登记结果，含登记成功的投影任务条数
      */
     @PostMapping("/register-direct")
-    public Map<String, Object> registerDirect(@RequestParam Long tenantId,
-                                              @RequestParam String fulfillmentNo,
-                                              @RequestParam(defaultValue = "UPDATE") String changeType,
-                                              @RequestParam Integer status,
-                                              @RequestParam Long version) {
+    public Map<String, Object> registerDirect(@RequestParam Long tenantId, @RequestParam String fulfillmentNo, @RequestParam(defaultValue = "UPDATE") String changeType, @RequestParam Integer status, @RequestParam Long version) {
         Map<String, Object> afterImage = new LinkedHashMap<>();
         afterImage.put("tenant_id", tenantId);
         afterImage.put("fulfillment_no", fulfillmentNo);
         afterImage.put("status", status);
         afterImage.put("version", version);
-
         Set<String> changedColumns = new LinkedHashSet<>(List.of("status", "version"));
-
-        CdcRowChangeEvent event = CdcRowChangeEvent.builder()
-                .sourceCoordinates(SourceCoordinates.builder()
-                        .database("oms_fulfillment")
-                        .logfileName("verify-direct.000001")
-                        .logfileOffset(System.nanoTime())
-                        .timestamp(System.currentTimeMillis())
-                        .build())
-                .database("oms_fulfillment")
-                .schema("oms_fulfillment")
-                .table(FulfillmentProjectionDefinition.SOURCE_TABLE)
-                .changeType(ChangeType.valueOf(changeType.trim().toUpperCase()))
-                .afterImage(afterImage)
-                .changedColumns(changedColumns)
-                .build();
-
+        CdcRowChangeEvent event = CdcRowChangeEvent.builder().sourceCoordinates(SourceCoordinates.builder().database("oms_fulfillment").logfileName("verify-direct.000001").logfileOffset(System.nanoTime()).timestamp(System.currentTimeMillis()).build()).database("oms_fulfillment").schema("oms_fulfillment").table(FulfillmentProjectionDefinition.SOURCE_TABLE).changeType(ChangeType.valueOf(changeType.trim().toUpperCase())).afterImage(afterImage).changedColumns(changedColumns).build();
         int registered = registrar.register(event);
-        log.info( "直接登记完成, fulfillmentNo={}, changeType={}, version={}, 登记条数={}",
-                fulfillmentNo, changeType, version, registered);
-
+        log.info("直接登记完成, fulfillmentNo={}, changeType={}, version={}, 登记条数={}", fulfillmentNo, changeType, version, registered);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("registered", registered);
         result.put("fulfillmentNo", fulfillmentNo);
@@ -196,30 +155,17 @@ public class VerifyController {
      * @return 登记结果，含变更前后版本
      */
     @PostMapping("/update-and-register")
-    public Map<String, Object> updateAndRegister(@RequestParam Long tenantId,
-                                                 @RequestParam String fulfillmentNo,
-                                                 @RequestParam Integer newStatus) {
+    public Map<String, Object> updateAndRegister(@RequestParam Long tenantId, @RequestParam String fulfillmentNo, @RequestParam Integer newStatus) {
         Map<String, Object> before = querySourceRow(tenantId, fulfillmentNo);
         if (before == null) {
             throw new IllegalStateException("源表聚合不存在: " + fulfillmentNo);
         }
         long beforeVersion = ((Number) before.get("version")).longValue();
-
-        sourceJdbcTemplate.update(
-                "UPDATE oms_fulfillment.oms_fulfillment_order "
-                        + "SET status = ?, version = version + 1 "
-                        + "WHERE tenant_id = ? AND fulfillment_no = ?",
-                newStatus, tenantId, fulfillmentNo);
-
+        sourceJdbcTemplate.update("UPDATE oms_fulfillment.oms_fulfillment_order " + "SET status = ?, version = version + 1 " + "WHERE tenant_id = ? AND fulfillment_no = ?", newStatus, tenantId, fulfillmentNo);
         Map<String, Object> after = querySourceRow(tenantId, fulfillmentNo);
         long afterVersion = ((Number) after.get("version")).longValue();
-
-        Map<String, Object> registerResult =
-                registerDirect(tenantId, fulfillmentNo, "UPDATE", newStatus, afterVersion);
-
-        log.info( "源表已更新并直接登记, fulfillmentNo={}, version {}->{}",
-                fulfillmentNo, beforeVersion, afterVersion);
-
+        Map<String, Object> registerResult = registerDirect(tenantId, fulfillmentNo, "UPDATE", newStatus, afterVersion);
+        log.info("源表已更新并直接登记, fulfillmentNo={}, version {}->{}", fulfillmentNo, beforeVersion, afterVersion);
         Map<String, Object> result = new LinkedHashMap<>();
         result.putAll(registerResult);
         result.put("beforeVersion", beforeVersion);
@@ -238,10 +184,7 @@ public class VerifyController {
      * @throws ClientException MQ 发送失败时抛出
      */
     @PostMapping("/publish-insert")
-    public Map<String, Object> publishInsert(@RequestParam Long tenantId,
-                                             @RequestParam String fulfillmentNo,
-                                             @RequestParam Integer status,
-                                             @RequestParam Long version) throws ClientException {
+    public Map<String, Object> publishInsert(@RequestParam Long tenantId, @RequestParam String fulfillmentNo, @RequestParam Integer status, @RequestParam Long version) throws ClientException {
         String messageId = resolvePublisher().publishInsert(tenantId, fulfillmentNo, status, version);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("messageId", messageId);
@@ -258,32 +201,18 @@ public class VerifyController {
      * @throws ClientException MQ 发送失败时抛出
      */
     @PostMapping("/update-and-publish")
-    public Map<String, Object> updateAndPublish(@RequestParam Long tenantId,
-                                                @RequestParam String fulfillmentNo,
-                                                @RequestParam Integer newStatus) throws ClientException {
+    public Map<String, Object> updateAndPublish(@RequestParam Long tenantId, @RequestParam String fulfillmentNo, @RequestParam Integer newStatus) throws ClientException {
         Map<String, Object> before = querySourceRow(tenantId, fulfillmentNo);
         if (before == null) {
             throw new IllegalStateException("源表聚合不存在: " + fulfillmentNo);
         }
         int beforeStatus = ((Number) before.get("status")).intValue();
         long beforeVersion = ((Number) before.get("version")).longValue();
-
-        sourceJdbcTemplate.update(
-                "UPDATE oms_fulfillment.oms_fulfillment_order "
-                        + "SET status = ?, version = version + 1 "
-                        + "WHERE tenant_id = ? AND fulfillment_no = ?",
-                newStatus, tenantId, fulfillmentNo);
-
+        sourceJdbcTemplate.update("UPDATE oms_fulfillment.oms_fulfillment_order " + "SET status = ?, version = version + 1 " + "WHERE tenant_id = ? AND fulfillment_no = ?", newStatus, tenantId, fulfillmentNo);
         Map<String, Object> after = querySourceRow(tenantId, fulfillmentNo);
         long afterVersion = ((Number) after.get("version")).longValue();
-
-        String messageId = resolvePublisher().publishUpdate(tenantId, fulfillmentNo,
-                beforeStatus, beforeVersion, newStatus, afterVersion,
-                List.of("status", "version"));
-
-        log.info( "源表已更新并投递事件, fulfillmentNo={}, version {}->{}",
-                fulfillmentNo, beforeVersion, afterVersion);
-
+        String messageId = resolvePublisher().publishUpdate(tenantId, fulfillmentNo, beforeStatus, beforeVersion, newStatus, afterVersion, List.of("status", "version"));
+        log.info("源表已更新并投递事件, fulfillmentNo={}, version {}->{}", fulfillmentNo, beforeVersion, afterVersion);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("messageId", messageId);
         result.put("beforeVersion", beforeVersion);
@@ -299,14 +228,8 @@ public class VerifyController {
      * @return 读表行数据
      */
     @PostMapping("/query-read-table")
-    public List<Map<String, Object>> queryReadTable(@RequestParam Long tenantId,
-                                                    @RequestParam String fulfillmentNo) {
-        return queryJdbcTemplate.queryForList(
-                "SELECT tenant_id, fulfillment_no, store_code, status, status_text, total_amount, "
-                        + "applied_owner_version, applied_revision, applied_writer_epoch, projected_at "
-                        + "FROM oms_fulfillment_query.oms_fulfillment_order_forward_query "
-                        + "WHERE tenant_id = ? AND fulfillment_no = ?",
-                tenantId, fulfillmentNo);
+    public List<Map<String, Object>> queryReadTable(@RequestParam Long tenantId, @RequestParam String fulfillmentNo) {
+        return queryJdbcTemplate.queryForList("SELECT tenant_id, fulfillment_no, store_code, status, status_text, total_amount, " + "applied_owner_version, applied_revision, applied_writer_epoch, projected_at " + "FROM oms_fulfillment_query.oms_fulfillment_order_forward_query " + "WHERE tenant_id = ? AND fulfillment_no = ?", tenantId, fulfillmentNo);
     }
 
     /**
@@ -317,10 +240,7 @@ public class VerifyController {
      * @return 源表行数据，不存在返回 null
      */
     private Map<String, Object> querySourceRow(Long tenantId, String fulfillmentNo) {
-        List<Map<String, Object>> rows = sourceJdbcTemplate.queryForList(
-                "SELECT status, version FROM oms_fulfillment.oms_fulfillment_order "
-                        + "WHERE tenant_id = ? AND fulfillment_no = ?",
-                tenantId, fulfillmentNo);
+        List<Map<String, Object>> rows = sourceJdbcTemplate.queryForList("SELECT status, version FROM oms_fulfillment.oms_fulfillment_order " + "WHERE tenant_id = ? AND fulfillment_no = ?", tenantId, fulfillmentNo);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -348,8 +268,7 @@ public class VerifyController {
     private CdcEventPublisher resolvePublisher() {
         CdcEventPublisher publisher = publisherProvider.getIfAvailable();
         if (publisher == null) {
-            throw new IllegalStateException("未装配 CdcEventPublisher：请配置 "
-                    + "cdc-projection.consumer.endpoints 指向可用的 RocketMQ 接入点");
+            throw new IllegalStateException("未装配 CdcEventPublisher：请配置 " + "cdc-projection.consumer.endpoints 指向可用的 RocketMQ 接入点");
         }
         return publisher;
     }
