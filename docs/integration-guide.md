@@ -1,7 +1,8 @@
 # CDC Projection 接入指南
 
 > 本文面向需要把源库数据持续投影到查询库读模型的消费方。标准投影只通过 Java DSL 注册
-> `ProjectionDefinition`，不提供投影 YAML 配置入口。架构原理请参阅 [architecture.md](./architecture.md)。
+> `ProjectionDefinition`，不提供投影 YAML 配置入口。架构原理请参阅 [architecture.md](./architecture.md)，
+> API 速查请参阅 [api-reference.md](./api-reference.md)。
 
 ## 1. 接入前提
 

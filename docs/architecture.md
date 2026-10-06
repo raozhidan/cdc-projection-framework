@@ -124,12 +124,16 @@ ProjectionDefinition (Java DSL)
 | `MIRROR` | binlog afterImage 直接写读表，不回源 | 无 join、无汇总的 1:1 镜像；一致性弱于重建，由对账兜底 |
 | `CUSTOM` | 消费方手写 `SnapshotLoader` / `QueryWriter` | 复杂 join、远程富化、非标准语义 |
 
+> **v0.1 实现范围**：当前开源版本对外提供的是目标树 DSL（等价于上表默认主路径：
+> 单源 / 头 + 子树 / SUPPORT 补列均可表达）与 `CUSTOM` 手写 SPI 两条路径。
+> `MIRROR` 仅作为演进方向记录在案，尚未随 0.1 发布。
+
 ## 5. 端到端数据流
 
 ```text
 源库事务提交
   → binlog 行变更 (MQ: CdcRowChangeEvent)
-  → CdcProjectionMqListener.onMessage
+  → CdcProjectionBaseMqListener.consumeMessage
         ├─ CdcRouteEngine.route
         │     └─ ProjectionGraph.sourceIndex() 按"变更源表"命中 SourceHit(目标节点, 源绑定)
         └─ ProjectionRegistrar.registerOrUpdate
