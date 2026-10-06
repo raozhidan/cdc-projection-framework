@@ -113,7 +113,11 @@ public final class SnapshotFingerprint {
      * 判断是否为内部标记字段。
      */
     private static boolean isInternalMarker(String key) {
-        return SnapshotNode.DELETE_MARKER.equals(key) || SnapshotNode.DELTA_MARKER.equals(key);
+        return SnapshotNode.DELETE_MARKER.equals(key)
+                || SnapshotNode.DELTA_MARKER.equals(key)
+                || SnapshotNode.SUPPORT_PATCH_MARKER.equals(key)
+                || SnapshotNode.ROOT_DELETE_MARKER.equals(key)
+                || SnapshotNode.SUPPORT_PATCH_LOCATOR.equals(key);
     }
 
     /**

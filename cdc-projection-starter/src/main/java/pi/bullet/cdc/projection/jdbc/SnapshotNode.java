@@ -29,6 +29,14 @@ public class SnapshotNode {
      */
     public static final String DELETE_MARKER = "__delete__";
     /**
+     * 根删除标记（框架内部键，不进入 SQL）。
+     *
+     * <p>携带本标记的快照表示「源库聚合头已被物理删除」，Writer 必须删除读表头行，
+     * 并按外键连带清理该聚合名下的全部子行（含后代）。禁止用空 Map 隐式表达删除——
+     * 空 Map 与「纯子表增量、头表不写」无法区分，会导致已删聚合的读模型永久残留。</p>
+     */
+    public static final String ROOT_DELETE_MARKER = "__root_delete__";
+    /**
      * SUPPORT 补列标记（框架内部键，不进入 SQL）。
      *
      * <p>携带本标记的行是 SUPPORT 源变更的「纯补列」快照：只允许对已存在的读表行做

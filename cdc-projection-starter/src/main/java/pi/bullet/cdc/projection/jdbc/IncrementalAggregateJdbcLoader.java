@@ -206,7 +206,11 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
     private SnapshotResult<SnapshotNode> buildHeaderSnapshot(Long tenantId, String aggregateId, Map<String, Object> afterImage, boolean isDelete, String changedExtraTable) {
         if (isDelete) {
             CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
-            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(Map.of(), Map.of())).ownerVersion(0L).build();
+            // 根删除必须显式携带删除标记：空 Map 与「纯子表增量」无法区分，
+            // Writer 需据此删除读表头行并连带清理子行（D1）。
+            Map<String, Object> deleteMarker = new LinkedHashMap<>();
+            deleteMarker.put(SnapshotNode.ROOT_DELETE_MARKER, true);
+            return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY).snapshot(new SnapshotNode(deleteMarker, Map.of())).ownerVersion(0L).build();
         }
         Map<String, Object> headerData;
         if (afterImage != null) {
@@ -387,7 +391,17 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
             }
         }
         if (headerDelete || (headerData == null && children.isEmpty())) {
-            // 头表删除 / 无有效变更：退化全量（与单事件 DELETE_ROW(root) 一致的自愈语义）
+            if (headerDelete) {
+                // 头表删除：显式根删除快照。退化全量在源行已消失时会走 NOT_FOUND 依赖退避，
+                // 读模型头/子行永久残留；根删除标记让 Writer 删除读模型（含子行）。
+                // 同序列若还有子行 delta，整聚合已被删除，子行 delta 一并丢弃。
+                CdcEventHolder.remove(plan.projectionCode(), tenantId, aggregateId);
+                Map<String, Object> deleteMarker = new LinkedHashMap<>();
+                deleteMarker.put(SnapshotNode.ROOT_DELETE_MARKER, true);
+                return SnapshotResult.<SnapshotNode>builder().outcome(SnapshotOutcome.READY)
+                        .snapshot(new SnapshotNode(deleteMarker, Map.of())).ownerVersion(0L).build();
+            }
+            // 无有效变更：退化全量
             return fallbackLoader.load(tenantId, aggregateId);
         }
         Long ownerVersion;
@@ -809,6 +823,11 @@ public class IncrementalAggregateJdbcLoader implements SnapshotLoader<SnapshotNo
         lineData.put(childNode.foreignKeyColumn(), lineKey);
         for (String uk : childNode.uniqueKeyColumns()) {
             Object v = getValue(afterImage, uk);
+            if (v == null && uk != null && uk.equalsIgnoreCase(extraBinding.joinColumn())) {
+                // SUPPORT 的 joinKey 恰好是子行唯一键（如扩展表按 line_no 关联）：
+                // 把 joinKey 值带出为 UK，Writer 才能精确到单行，避免退化为按外键多行更新
+                v = lineKey;
+            }
             if (v != null) {
                 lineData.put(uk, v);
             }

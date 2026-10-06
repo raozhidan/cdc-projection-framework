@@ -68,6 +68,19 @@ public final class IrValidator {
         if (isBlank(target.primaryKey())) {
             errors.add(path + " primaryKey 不能为空");
         }
+        // 唯一键是三路合并「按行精确删/改」的定位依据。缺失时 DELETE/UPDATE 会退化为
+        // 按「租户+外键」全删/全改——一个外键下多行时会误伤兄弟行（D5）。
+        // 根节点同样需要：水位推进与根删除都按 uniqueKeyColumns 首列定位。
+        if (target.uniqueKeyColumns() == null || target.uniqueKeyColumns().isEmpty()) {
+            errors.add(path + " uniqueKeyColumns 不能为空（子目标缺失时 DELETE/UPDATE 会退化为按外键全删/全改）");
+        } else {
+            for (String uk : target.uniqueKeyColumns()) {
+                if (isBlank(uk)) {
+                    errors.add(path + " uniqueKeyColumns 中存在空列名");
+                    break;
+                }
+            }
+        }
         if (target.sourceBindings().isEmpty()) {
             errors.add(path + " 至少需要一个 sourceBinding");
         }

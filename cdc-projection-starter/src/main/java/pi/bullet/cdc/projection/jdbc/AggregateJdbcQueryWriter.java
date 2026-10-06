@@ -66,6 +66,11 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
         long revision = candidateRevision == null ? 0L : candidateRevision;
         try {
             return queryTransactionTemplate.execute(status -> {
+                // 根删除标记必须最先分发：空头数据 + 子 delta 的既有分支会把删除吞掉，
+                // 导致源库已删聚合的读模型头/子行永久残留（D1）。
+                if (isRootDelete(snapshot)) {
+                    return writeRootDelete(tenantId, aggregateId);
+                }
                 boolean hasHeaderData = snapshot.getData() != null && !snapshot.getData().isEmpty();
                 // 检查是否携带行级 delta 标记：
                 // __delete__ = 单行删除；__delta__ = 单行 INSERT/UPDATE upsert。
@@ -125,6 +130,96 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             }
         }
         return false;
+    }
+
+    /**
+     * 快照是否为「源库聚合头已删除」语义。
+     */
+    private boolean isRootDelete(SnapshotNode snapshot) {
+        return snapshot.getData() != null && snapshot.getData().containsKey(SnapshotNode.ROOT_DELETE_MARKER);
+    }
+
+    /**
+     * 根删除：删除读表头行，并按外键连带清理该聚合名下全部子行（含后代）。
+     *
+     * <p>幂等：头行已不存在时直接返回 IDEMPOTENT，不报错、不重投。</p>
+     */
+    private ProjectionWriteResult writeRootDelete(Long tenantId, String aggregateId) {
+        TargetNode root = plan.root().target();
+        boolean withTenant = tenantScoped(tenantId, root.tenantColumn());
+        // 先读出头行：子表外键值可能不是聚合键本身（如引用头表 id），需从头行解析；
+        // 同时以头行存在性保证删除幂等。
+        StringBuilder selectSql = new StringBuilder("SELECT * FROM ").append(root.qualifiedName()).append(" WHERE ");
+        if (withTenant) {
+            selectSql.append(root.tenantColumn()).append(" = ? AND ");
+        }
+        selectSql.append(root.uniqueKeyColumns().get(0)).append(" = ?");
+        List<Object> selectArgs = new ArrayList<>(2);
+        if (withTenant) {
+            selectArgs.add(tenantId);
+        }
+        selectArgs.add(aggregateId);
+        List<Map<String, Object>> rows = queryJdbcTemplate.queryForList(selectSql.toString(), selectArgs.toArray());
+        if (rows.isEmpty()) {
+            log.info("根删除幂等命中（读表头行不存在）, projectionCode={}, tenantId={}, aggregateId={}", plan.projectionCode(), tenantId, aggregateId);
+            return ProjectionWriteResult.idempotent();
+        }
+        Map<String, Object> headerRow = rows.get(0);
+        // 先清后代，再删头行，全在同一事务内
+        deleteDescendants(root, tenantId, aggregateId, headerRow);
+        StringBuilder deleteSql = new StringBuilder("DELETE FROM ").append(root.qualifiedName()).append(" WHERE ");
+        if (withTenant) {
+            deleteSql.append(root.tenantColumn()).append(" = ? AND ");
+        }
+        deleteSql.append(root.uniqueKeyColumns().get(0)).append(" = ?");
+        queryJdbcTemplate.update(deleteSql.toString(), selectArgs.toArray());
+        log.info("根删除已应用（头行+子行）, projectionCode={}, tenantId={}, aggregateId={}", plan.projectionCode(), tenantId, aggregateId);
+        return ProjectionWriteResult.applied();
+    }
+
+    /**
+     * 删除某子目标在父外键下的全部行，并递归清理其后代。
+     *
+     * <p>用于根删除级联与「全量快照显式 0 行」的残留清理（D4）。
+     * 按「租户 + 外键」定位是此处的正确语义：快照已明确该外键下不再有行。</p>
+     */
+    private void deleteChildSubtree(TargetNode childNode, Long tenantId, String fkValue) {
+        boolean withTenant = tenantScoped(tenantId, childNode.tenantColumn());
+        StringBuilder selectSql = new StringBuilder("SELECT * FROM ").append(childNode.qualifiedName()).append(" WHERE ");
+        if (withTenant) {
+            selectSql.append(childNode.tenantColumn()).append(" = ? AND ");
+        }
+        selectSql.append(childNode.foreignKeyColumn()).append(" = ?");
+        List<Object> args = new ArrayList<>(2);
+        if (withTenant) {
+            args.add(tenantId);
+        }
+        args.add(fkValue);
+        List<Map<String, Object>> rows = queryJdbcTemplate.queryForList(selectSql.toString(), args.toArray());
+        for (Map<String, Object> row : rows) {
+            deleteDescendants(childNode, tenantId, fkValue, row);
+        }
+        StringBuilder deleteSql = new StringBuilder("DELETE FROM ").append(childNode.qualifiedName()).append(" WHERE ");
+        if (withTenant) {
+            deleteSql.append(childNode.tenantColumn()).append(" = ? AND ");
+        }
+        deleteSql.append(childNode.foreignKeyColumn()).append(" = ?");
+        int n = queryJdbcTemplate.update(deleteSql.toString(), args.toArray());
+        log.info("子树按外键清理, table={}, tenantId={}, fkValue={}, 删除行数={}", childNode.qualifiedName(), tenantId, fkValue, n);
+    }
+
+    /**
+     * 递归删除 {@code node} 的全部后代行（不含 node 自身）。
+     */
+    private void deleteDescendants(TargetNode node, Long tenantId, String fkValue, Map<String, Object> nodeData) {
+        if (node.children() == null || node.children().isEmpty()) {
+            return;
+        }
+        for (TargetNode child : node.children()) {
+            Object childFk = getValue(nodeData, child.foreignKeyColumn());
+            String childFkValue = childFk != null ? String.valueOf(childFk) : fkValue;
+            deleteChildSubtree(child, tenantId, childFkValue);
+        }
     }
 
     /**
@@ -287,8 +382,15 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
                 args.add(fkValue);
             }
             for (String uk : childNode.uniqueKeyColumns()) {
+                Object ukVal = getFromIndex(lowerIndex, uk);
+                if (ukVal == null) {
+                    // 补列数据未携带该 UK：追加 uk=NULL 会使 WHERE 恒假（SQL 三值逻辑），
+                    // 扩展表列变更静默丢更新（D2）。仅当确实携带非空 UK 时才收窄定位；
+                    // 否则按「租户 + 外键」或 joinKey 定位器定位。
+                    continue;
+                }
                 sql.append(" AND ").append(uk).append(" = ?");
-                args.add(getFromIndex(lowerIndex, uk));
+                args.add(ukVal);
             }
             int n = queryJdbcTemplate.update(sql.toString(), args.toArray());
             log.info("SUPPORT 补列子行已应用, table={}, tenantId={}, fkValue={}, 按定位列={}, 更新行数={}, 补列数={}", childNode.qualifiedName(), tenantId, fkValue, locator != null, n, updateCols.size());
@@ -725,6 +827,20 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
             List<SnapshotNode> childSnapshots = parentSnapshot.getChildrenOf(childNode);
             // 外键值从父数据取
             String fkValue = getValue(parentSnapshot.getData(), childNode.foreignKeyColumn()) != null ? String.valueOf(getValue(parentSnapshot.getData(), childNode.foreignKeyColumn())) : aggregateId;
+            // 全量快照中该子目标「key 存在但 0 行」= 源库已明确清空该外键下的子行：
+            // 必须按租户+外键删除读表残留（含后代），不能当作「未携带子表数据」跳过（D4）。
+            // 头表增量快照的 children 不含该 key（getChildrenOf 返回空但 containsKey 为 false），
+            // 保持不触碰子行的既有语义。
+            boolean explicitEmpty = parentSnapshot.getChildren().containsKey(childNode) && childSnapshots.isEmpty();
+            if (explicitEmpty) {
+                deleteChildSubtree(childNode, tenantId, fkValue);
+                String emptyFingerprintKey = buildFingerprintKey(tenantId, aggregateId, childNode.qualifiedName());
+                snapshotFingerprintCache.get().put(emptyFingerprintKey,
+                        SnapshotFingerprint.calculate(childSnapshots, childNode.uniqueKeyColumns()));
+                log.info("全量快照显式 0 行，按外键清理残留子行, projectionCode={}, 子表={}, tenantId={}, fkValue={}",
+                        plan.projectionCode(), childNode.qualifiedName(), tenantId, fkValue);
+                continue;
+            }
             // 收集写入列：以所有子行数据的列并集为基准，
             // 避免第一行缺少扩展表列时后续行的扩展列被丢弃
             JdbcNodePlan childPlan = plan.childPlan(childNode);
@@ -1311,7 +1427,11 @@ public class AggregateJdbcQueryWriter implements QueryWriter<SnapshotNode>, Proj
      * 判断列名是否为框架内部标记键（行级 delta/delete 标记），内部标记永不进入 SQL。
      */
     private static boolean isInternalMarker(String col) {
-        return SnapshotNode.DELTA_MARKER.equals(col) || SnapshotNode.DELETE_MARKER.equals(col) || SnapshotNode.SUPPORT_PATCH_MARKER.equals(col);
+        return SnapshotNode.DELTA_MARKER.equals(col)
+                || SnapshotNode.DELETE_MARKER.equals(col)
+                || SnapshotNode.SUPPORT_PATCH_MARKER.equals(col)
+                || SnapshotNode.ROOT_DELETE_MARKER.equals(col)
+                || SnapshotNode.SUPPORT_PATCH_LOCATOR.equals(col);
     }
 
     /**
