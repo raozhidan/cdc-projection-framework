@@ -59,7 +59,7 @@ CdcRouteEngine ──► ProjectionRegistrar ──► ProjectionTaskStore (Redi
 <dependency>
     <groupId>org.cdcproj</groupId>
     <artifactId>cdc-projection-starter</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
@@ -164,7 +164,7 @@ CAS 按 `(writerEpoch, revision, ownerVersion)` 固定优先序比较。水位�
 
 ## 项目状态
 
-当前为 **0.1.0-SNAPSHOT**，首个开源版本的定位是「可用的投影内核 + JDBC 默认实现」：
+当前为 **v0.1.0**，首个开源版本的定位是「可用的投影内核 + JDBC 默认实现」：
 
 - 已提供：目标树 DSL、JDBC 全量 / 增量加载器、三路合并写入器、Redis 任务存储与通知、
   RocketMQ 消费适配、对账框架、管理端点、完整测试套件

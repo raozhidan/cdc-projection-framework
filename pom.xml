@@ -4,7 +4,7 @@
 
     <groupId>org.cdcproj</groupId>
     <artifactId>cdc-projection</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
     <packaging>pom</packaging>
     <name>cdc-projection</name>
     <description>CDC 投影框架：把 Canal 行变更事件按 CAS 水位写入 CQRS 读模型</description>
